@@ -72,10 +72,22 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
         input_to_handle.push(handle);
     }
 
+    // Spade merges coincident vertices (e.g. a hole touching the exterior).
+    // Use its surviving input index consistently for faces and constraints.
+    let input_edge_endpoints: Vec<[usize; 2]> = pslg
+        .edges()
+        .iter()
+        .map(|e| {
+            e.vertices
+                .map(|i| cdt.vertex(input_to_handle[i]).data().input_index)
+        })
+        .collect();
+
     // Map canonical endpoint pair → input edge id and insert constraints.
     let mut edge_lookup: HashMap<(usize, usize), u32> = HashMap::with_capacity(pslg.edges().len());
     for (ei, e) in pslg.edges().iter().enumerate() {
-        let (a, b) = e.normalized_endpoints();
+        let [a, b] = input_edge_endpoints[ei];
+        let (a, b) = canonical(a, b);
         edge_lookup.insert((a, b), ei as u32);
         let h0 = input_to_handle[e.vertices[0]];
         let h1 = input_to_handle[e.vertices[1]];
@@ -139,12 +151,10 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
     let (aug_neighbors, aug_constraints, hull, n_aug) =
         augment_with_infinite_ring(pslg.vertices(), &triangles, &neighbors, &constraints);
 
-    let first = pslg
-        .edges()
+    let first = input_edge_endpoints
         .first()
         .ok_or(TriangulationError::RegionClassification)?;
-    let u = first.vertices[0];
-    let v = first.vertices[1];
+    let [u, v] = *first;
     // Seed only the face left of the first input edge (v ccw of u). The
     // right face is discovered across that constraint; if the flood already
     // reached it around a degree-1 tip (or via the infinite ring), both
@@ -215,8 +225,6 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
         .enumerate()
         .filter_map(|(k, &(ti, s, _, _))| assigned[n + k].map(|c| (ti, s, c)))
         .collect();
-
-    let input_edge_endpoints = pslg.edges().iter().map(|e| e.vertices).collect();
 
     Ok(BasicTriangulation {
         vertices: pslg.vertices().to_vec(),
@@ -515,5 +523,33 @@ mod tests {
         let ia = select_polygon_interior(&a).unwrap();
         let ib = select_polygon_interior(&b).unwrap();
         assert_eq!(ia.len(), ib.len());
+    }
+
+    #[test]
+    fn coincident_ring_vertices_preserve_all_constraints() {
+        let poly = Polygon::from_flat(
+            &[
+                [0.0, 0.0],
+                [6.0, 0.0],
+                [6.0, 6.0],
+                [0.0, 6.0],
+                [0.0, 3.0],
+                [1.0, 2.0],
+                [2.0, 3.0],
+                [1.0, 4.0],
+                [0.0, 3.0],
+            ],
+            &[0, 5],
+        )
+        .unwrap();
+        let basic = build_basic_triangulation(&poly.as_pslg().unwrap()).unwrap();
+        let mut present = vec![false; poly.edges().len()];
+        for &edge in basic.constraints.iter().flatten().flatten() {
+            present[edge as usize] = true;
+        }
+        assert!(present.iter().all(|&found| found), "{present:?}");
+        let interior = select_polygon_interior(&basic).unwrap();
+        let component = basic.components[interior[0]];
+        assert!(interior.iter().all(|&ti| basic.components[ti] == component));
     }
 }

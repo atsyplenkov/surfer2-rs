@@ -75,6 +75,7 @@ pub struct Face {
 }
 
 /// Finite skeleton segment for public iteration (non-input arcs once each).
+/// [`Skeleton::finite_segments`] uses the same coordinates for a shared node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkeletonSegment {
     pub start: Point2,
@@ -122,8 +123,9 @@ impl Skeleton {
     /// Finite skeleton segments after the documented runaway cutoff.
     ///
     /// Emission stores every finite-looking arc ([`Self::stored_segments`]).
-    /// This iterator is the public filtered view used by [`Self::segment_count`],
-    /// [`Self::node_count`], and [`Self::total_finite_length`].
+    /// This iterator uses shared-node coordinates, then applies the filter.
+    /// It is the view used by [`Self::segment_count`], [`Self::node_count`],
+    /// and [`Self::total_finite_length`].
     ///
     /// A segment is kept when its endpoints and times are finite,
     /// `end_time >= start_time >= 0`, and its length `ℓ` satisfies
@@ -133,23 +135,32 @@ impl Skeleton {
     /// An empty or degenerate footprint floors `D` at 1 on that multiplier.
     pub fn finite_segments(&self) -> impl Iterator<Item = SkeletonSegment> + '_ {
         let max_len = self.footprint_extent.max(1.0) * 2.0;
-        self.segments.iter().copied().filter(move |s| {
-            if !(s.start.is_finite()
-                && s.end.is_finite()
-                && s.start_time.is_finite()
-                && s.end_time.is_finite()
-                && s.end_time >= s.start_time
-                && s.start_time >= 0.0)
-            {
-                return false;
-            }
-            let len = s.start.distance_to(s.end);
-            len > 1e-15 && len <= max_len
-        })
+        self.segments
+            .iter()
+            .copied()
+            .map(|mut s| {
+                s.start = self.nodes[s.start_node.0 as usize].point.unwrap_or(s.start);
+                s.end = self.nodes[s.end_node.0 as usize].point.unwrap_or(s.end);
+                s
+            })
+            .filter(move |s| {
+                if !(s.start.is_finite()
+                    && s.end.is_finite()
+                    && s.start_time.is_finite()
+                    && s.end_time.is_finite()
+                    && s.end_time >= s.start_time
+                    && s.start_time >= 0.0)
+                {
+                    return false;
+                }
+                let len = s.start.distance_to(s.end);
+                len > 1e-15 && len <= max_len
+            })
     }
 
-    /// Unfiltered stored skeleton segments, including any the finite view
-    /// would drop as runaway or non-finite.
+    /// Unfiltered kinetic traces before shared-node coordinate canonicalization,
+    /// including any the finite view would drop as zero-length, runaway or
+    /// non-finite.
     pub fn stored_segments(&self) -> &[SkeletonSegment] {
         &self.segments
     }
@@ -378,9 +389,14 @@ fn emit_skeleton_with_diagnostics(
                     arc.start_time,
                 );
                 let n1 = ensure_node(&mut uf, &mut nodes, &mut root_node, k1, end, et);
+                // Kinetic trajectories evaluate a shared event independently.
+                // Export the node's representative on every incident arc so
+                // consumers can reconstruct topology from coordinates alone.
+                let node_start = nodes[n0.0 as usize].point.unwrap();
+                let node_end = nodes[n1.0 as usize].point.unwrap();
                 let he = halfedges.len() as u32;
                 let twin = he + 1;
-                let seg = Segment2::new(arc.start, end);
+                let seg = Segment2::new(node_start, node_end);
                 halfedges.push(HalfEdge {
                     twin: HalfEdgeId(twin),
                     next: HalfEdgeId(he),
@@ -396,7 +412,7 @@ fn emit_skeleton_with_diagnostics(
                     prev: HalfEdgeId(twin),
                     face: right,
                     origin: n1,
-                    geometry: ArcGeometry::Segment(Segment2::new(end, arc.start)),
+                    geometry: ArcGeometry::Segment(Segment2::new(node_end, node_start)),
                     is_input: false,
                 });
                 if let Some(v) = arc.traced_vertex() {

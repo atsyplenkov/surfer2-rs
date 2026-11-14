@@ -117,7 +117,10 @@ impl EndpointUf {
             for side in 0..2 {
                 if let Some(n) = v.next_vertex[side] {
                     let nv = &kt.vertices[n];
-                    if nv.prev_vertex[side] == Some(id) || nv.next_vertex[1 - side] != Some(id) {
+                    // Only a reciprocal predecessor identifies a birth.
+                    // A one-sided next link may instead point to a co-timed
+                    // stop; guessing Start merges unrelated positions/times.
+                    if nv.prev_vertex[side] == Some(id) {
                         uf.union(EndKey::stop(id), EndKey::start(n));
                     }
                     if nv.next_vertex[1 - side] == Some(id) {

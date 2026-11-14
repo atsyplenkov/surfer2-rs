@@ -77,9 +77,8 @@ fn cyclomatic(sk: &Skeleton, holes: usize) -> i64 {
     e - v + 1 - holes as i64
 }
 
-/// DCEL node IDs for edge identity; incident finite-segment endpoints for
-/// position (C++ OBJ vertices are those endpoints). `Node.point` can be a
-/// different UF representative and is not the overlay coordinate.
+/// DCEL node IDs for edge identity; canonical finite-segment endpoints for
+/// position (also the coordinates exposed to GIS consumers).
 fn rust_graph(sk: &Skeleton) -> (Vec<Point2>, Vec<(usize, usize)>) {
     use std::collections::HashMap;
     let mut index = HashMap::new();

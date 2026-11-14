@@ -80,7 +80,12 @@ fn union_nearby_ends(uf: &mut EndpointUf, ends: &[(EndKey, Point2)], tolerance: 
         let (cx, cy) = cell_of(p_i);
         for dx in -1..=1_i64 {
             for dy in -1..=1_i64 {
-                let Some(js) = bins.get(&(cx + dx, cy + dy)) else {
+                // Float-to-integer casts saturate for runaway finite endpoints.
+                // A saturated bin is valid, but its out-of-range neighbour isn't.
+                let (Some(x), Some(y)) = (cx.checked_add(dx), cy.checked_add(dy)) else {
+                    continue;
+                };
+                let Some(js) = bins.get(&(x, y)) else {
                     continue;
                 };
                 for &j in js {
@@ -388,5 +393,25 @@ fn pieces_between(
         (vec![arc.clone()], unions)
     } else {
         (out, unions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearby_ends_at_saturated_bins_do_not_overflow() {
+        for coordinate in [1e12, -1e12] {
+            let a = EndKey::Unique(1);
+            let b = EndKey::Unique(2);
+            let mut uf = EndpointUf {
+                parent: sewing_map(2),
+                uniq: 2,
+            };
+            let p = Point2::new(coordinate, coordinate);
+            union_nearby_ends(&mut uf, &[(a, p), (b, p)], 1e-9);
+            assert!(uf.find(a) == uf.find(b));
+        }
     }
 }

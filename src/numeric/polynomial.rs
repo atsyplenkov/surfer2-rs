@@ -176,17 +176,17 @@ pub fn determinant_poly_f64(
     p2: [f64; 2],
     v2: [f64; 2],
 ) -> Poly2 {
-    let (x0, y0) = (p0[0], p0[1]);
-    let (x1, y1) = (p1[0], p1[1]);
-    let (x2, y2) = (p2[0], p2[1]);
-    let (u0, w0) = (v0[0], v0[1]);
-    let (u1, w1) = (v1[0], v1[1]);
-    let (u2, w2) = (v2[0], v2[1]);
+    // Subtract the first motion before taking the determinant. Expanding
+    // absolute projected coordinates cancels large products and can turn a
+    // nonzero triangle area into zero, changing the predicted event.
+    let (x1, y1) = (p1[0] - p0[0], p1[1] - p0[1]);
+    let (x2, y2) = (p2[0] - p0[0], p2[1] - p0[1]);
+    let (u1, w1) = (v1[0] - v0[0], v1[1] - v0[1]);
+    let (u2, w2) = (v2[0] - v0[0], v2[1] - v0[1]);
 
-    let c0 = (x0 * y1 + x1 * y2 + x2 * y0) - (y0 * x1 + y1 * x2 + y2 * x0);
-    let c1 = (u0 * y1 + x0 * w1 + u1 * y2 + x1 * w2 + u2 * y0 + x2 * w0)
-        - (w0 * x1 + y0 * u1 + w1 * x2 + y1 * u2 + w2 * x0 + y2 * u0);
-    let c2 = (u0 * w1 + u1 * w2 + u2 * w0) - (w0 * u1 + w1 * u2 + w2 * u0);
+    let c0 = x1 * y2 - y1 * x2;
+    let c1 = u1 * y2 + x1 * w2 - w1 * x2 - y1 * u2;
+    let c2 = u1 * w2 - w1 * u2;
 
     Poly2::quadratic(c0, c1, c2)
 }
@@ -207,6 +207,31 @@ mod tests {
         );
         assert_eq!(p.degree(), 0);
         assert!((p.c[0] - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn translated_small_triangle_keeps_determinant_coefficients() {
+        let origin = [524288.0, 8388608.0];
+        let points = [[0.0, 0.0], [0.015625, 0.0], [0.0, 0.015625]];
+        let velocities = [[0.5, 0.25], [-0.25, 0.5], [0.25, -0.5]];
+        let translated = points.map(|p| [p[0] + origin[0], p[1] + origin[1]]);
+        let local = determinant_poly_f64(
+            points[0],
+            velocities[0],
+            points[1],
+            velocities[1],
+            points[2],
+            velocities[2],
+        );
+        let global = determinant_poly_f64(
+            translated[0],
+            velocities[0],
+            translated[1],
+            velocities[1],
+            translated[2],
+            velocities[2],
+        );
+        assert_eq!(global.c, local.c);
     }
 
     #[test]

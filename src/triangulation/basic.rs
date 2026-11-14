@@ -159,7 +159,14 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
     // right face is discovered across that constraint; if the flood already
     // reached it around a degree-1 tip (or via the infinite ring), both
     // sides share a component. Seeding both immediately splits a spur.
-    let left = directed.get(&(u, v)).copied();
+    let left = directed.get(&(u, v)).copied().or_else(|| {
+        // A clockwise hull edge has the infinite face on its left. It must
+        // seed the same flood as a finite face, rather than leaving every
+        // finite triangle unvisited and assigning each a separate component.
+        hull.iter()
+            .position(|&(_, _, a, b)| a == v && b == u)
+            .map(|k| n + k)
+    });
 
     let mut assigned = vec![None; n_aug];
     let mut queued_potential = vec![false; n_aug];
@@ -523,6 +530,22 @@ mod tests {
         let ia = select_polygon_interior(&a).unwrap();
         let ib = select_polygon_interior(&b).unwrap();
         assert_eq!(ia.len(), ib.len());
+    }
+
+    #[test]
+    fn clockwise_hull_edge_keeps_polygon_in_one_component() {
+        let poly = Polygon::from_flat(
+            &[[0.0, 0.0], [0.0, 3.0], [4.0, 4.0], [6.0, 1.0], [4.0, 0.0]],
+            &[0],
+        )
+        .unwrap();
+        let basic = build_basic_triangulation(&poly.as_pslg().unwrap()).unwrap();
+        let interior = select_polygon_interior(&basic).unwrap();
+        assert_eq!(interior.len(), 3);
+        let component = basic.components[interior[0]];
+        for &ti in &interior {
+            assert_eq!(basic.components[ti], component);
+        }
     }
 
     #[test]

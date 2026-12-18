@@ -171,8 +171,20 @@ impl EndpointUf {
         }
         // Fx hasher: bucket visit order is deterministic (not SipHash-random).
         // Union partition does not depend on which time group runs first.
-        for ends in event_ends.values() {
-            union_nearby_ends(&mut uf, ends, tolerance);
+        for (&time, ends) in &mut event_ends {
+            if time == 0 || !kt.bounded_unit_speed() {
+                union_nearby_ends(&mut uf, ends, tolerance);
+                continue;
+            }
+            // A split and the collapse of its child can round to the same
+            // time. The links above identify shared stops even when raw
+            // traces differ; proximity alone would erase the child's ridge.
+            ends.sort_unstable_by_key(|(_, p)| p.to_bits());
+            for pair in ends.windows(2) {
+                if pair[0].1 == pair[1].1 {
+                    uf.union(pair[0].0, pair[1].0);
+                }
+            }
         }
         uf
     }

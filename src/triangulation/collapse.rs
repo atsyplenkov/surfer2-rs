@@ -187,13 +187,43 @@ fn collapse_bounded_constrained_2(
                     CollapseType::TriangleCollapse,
                     specs[0].time.min(specs[1].time),
                 ))
-            } else if specs[0] < specs[1] {
-                Ok(specs[0])
             } else {
-                Ok(specs[1])
+                let first = specs[0].min(specs[1]);
+                if kt.bounded_unit_speed()
+                    && would_invert_neighbor(kt, t, first.relevant_edge as usize)
+                {
+                    return Ok(CollapseSpec::never(t.component));
+                }
+                Ok(first)
             }
         }
     }
+}
+
+// A two-constraint triangle transfers its surviving edge across its
+// only spoke. If this would make a right turn with the neighbor's sole
+// constraint, that triangle would immediately have negative area. Its
+// split must happen first, even if the two times round in reverse order.
+fn would_invert_neighbor(kt: &KineticTriangulation, t: &KineticTriangle, side: usize) -> bool {
+    let Some(&id) = t.neighbors.iter().flatten().next() else {
+        return false;
+    };
+    let mut edges = kt.triangles[id].wavefronts.iter().flatten();
+    let (Some(&adjacent), None) = (edges.next(), edges.next()) else {
+        return false;
+    };
+    let [a, b] = kt.edges[t.wavefronts[side].unwrap()]
+        .endpoints
+        .map(|v| &kt.vertices[v]);
+    let (Some(left), Some(right)) = (a.incident_edges[0], b.incident_edges[1]) else {
+        return false;
+    };
+    if adjacent != left && adjacent != right {
+        return false;
+    }
+    let u = kt.edges[left].supporting_line.direction;
+    let v = kt.edges[right].supporting_line.direction;
+    u.x * v.y < u.y * v.x
 }
 
 // After a flip, roundoff can reverse the orientation of a nearly collinear

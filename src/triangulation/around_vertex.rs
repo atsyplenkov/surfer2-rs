@@ -2,16 +2,16 @@
 //!
 //! Upstream: `AroundVertexIterator` in `KineticTriangulation.h`.
 
-use super::kinetic::{ccw, cw, KineticTriangulation, Side, TriangleId};
+use super::kinetic::{KineticTriangulation, Side, TriangleId};
 
 /// One C++ `AroundVertexIterator` step.
 ///
-/// `++` uses the cw table (`use_cw = true`); `--` uses ccw.
-pub fn step_around(
+/// Pass `cw` for `++` and `ccw` for `--`.
+pub(crate) fn step_around(
     kt: &KineticTriangulation,
     tid: TriangleId,
     v_idx: Side,
-    use_cw: bool,
+    turn: fn(Side) -> Side,
 ) -> Option<(TriangleId, Side)> {
     let t = kt.triangles.get(tid)?;
     // C++ never circulates around the infinite vertex (the unbounded
@@ -19,22 +19,18 @@ pub fn step_around(
     if kt.infinite_vertex.is_some() && t.vertices[v_idx] == kt.infinite_vertex {
         return None;
     }
-    let next = if use_cw {
-        t.neighbors[cw(v_idx)]
-    } else {
-        t.neighbors[ccw(v_idx)]
-    }?;
+    let next = t.neighbors[turn(v_idx)]?;
     let t_in_n = kt.neighbor_side(next, tid)?;
-    let v_in_n = if use_cw { cw(t_in_n) } else { ccw(t_in_n) };
+    let v_in_n = turn(t_in_n);
     Some((next, v_in_n))
 }
 
 /// Walk `++`/`--` until there is no neighbor (C++ `most_cw` / `most_ccw`).
-pub fn most_around(
+pub(crate) fn most_around(
     kt: &KineticTriangulation,
     tid: TriangleId,
     v_idx: Side,
-    use_cw: bool,
+    turn: fn(Side) -> Side,
 ) -> (TriangleId, Side) {
     let mut cur = (tid, v_idx);
     let mut guard = 0;
@@ -43,7 +39,7 @@ pub fn most_around(
         if guard > 10_000 {
             return cur;
         }
-        match step_around(kt, cur.0, cur.1, use_cw) {
+        match step_around(kt, cur.0, cur.1, turn) {
             Some(n) => {
                 if n.0 == tid {
                     return cur;

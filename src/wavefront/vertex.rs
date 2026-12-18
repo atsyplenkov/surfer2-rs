@@ -9,48 +9,79 @@ use super::edge::EdgeId;
 use super::supporting_line::SupportingLine;
 use crate::geometry::Point2;
 
-new_key_type! { pub struct VertexId; }
+new_key_type! { #[doc = "Stable arena handle for a vertex."] pub struct VertexId; }
 
+/// Cause of instantaneous motion at a wavefront junction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum InfiniteSpeedType {
+    /// The vertex has ordinary finite motion.
     None,
+    /// The two incident fronts oppose each other.
     Opposing,
+    /// Parallel fronts have unequal speeds.
     Weighted,
 }
 
+/// Interior angle between incident wavefront edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum AngleType {
+    /// Less than a quarter turn.
     Acute,
+    /// Exactly a quarter turn.
     Right,
+    /// Between a quarter and half a turn.
     Obtuse,
+    /// Exactly half a turn.
     Straight,
+    /// Greater than half a turn.
     Reflex,
 }
 
+/// A junction tracing a trajectory between wavefront events.
 #[derive(Debug, Clone)]
 pub struct WavefrontVertex {
+    /// Trajectory extrapolated to time zero.
     pub pos_zero: Point2,
     /// Collapse / birth location; DCEL start. May differ from `pos_zero + t * vel`.
     pub pos_start: Point2,
+    /// Displacement per unit of wavefront time.
     pub velocity: Point2,
+    /// Classification of instantaneous motion.
     pub infinite_speed: InfiniteSpeedType,
     /// Incident wavefront edges [left, right] in wavefront orientation.
     pub incident_edges: [Option<EdgeId>; 2],
+    /// Time at which the vertex was created.
     pub time_start: f64,
+    /// Time of the stopping event, if any.
     pub time_stop: Option<f64>,
+    /// Recorded position at the stopping event.
     pub pos_stop: Option<Point2>,
-    /// Ancestry links for DCEL emission: next_vertex\[side\].
+    /// Ancestry links for DCEL emission: `next_vertex`\[side\].
     pub next_vertex: [Option<VertexId>; 2],
+    /// Predecessors along the two incident fronts.
     pub prev_vertex: [Option<VertexId>; 2],
+    /// Classification of the interior angle.
     pub angle: AngleType,
+    /// Whether the vertex belongs to the initial front.
     pub is_initial: bool,
+    /// Whether the junction is geometrically degenerate.
     pub is_degenerate: bool,
+    /// Whether the vertex has left the active front.
     pub dead: bool,
     /// Source input vertex index when this is an initial kinetic vertex.
     pub source_input_vertex: Option<u32>,
 }
 
 impl WavefrontVertex {
+    /// Initializes a trajectory from a birth event and incident edges.
     pub fn new_kinetic(
         pos_zero: Point2,
         velocity: Point2,
@@ -76,6 +107,7 @@ impl WavefrontVertex {
         }
     }
 
+    /// Evaluates the trajectory at wavefront time `t`.
     pub fn position_at(&self, t: f64) -> Point2 {
         if let (Some(ts), Some(p)) = (self.time_stop, self.pos_stop) {
             if t >= ts {
@@ -123,20 +155,24 @@ impl WavefrontVertex {
         )
     }
 
+    /// Records a terminal time and position.
     pub fn stop(&mut self, t: f64, p: Point2) {
         self.time_stop = Some(t);
         self.pos_stop = Some(p);
     }
 
+    /// Whether the trajectory has a recorded stop.
     pub fn is_stopped(&self) -> bool {
         self.time_stop.is_some()
     }
 
+    /// Whether the interior angle is at most half a turn.
     #[inline]
     pub fn is_convex_or_straight(&self) -> bool {
         self.angle != AngleType::Reflex
     }
 
+    /// Whether the interior angle is at least half a turn.
     #[inline]
     pub fn is_reflex_or_straight(&self) -> bool {
         matches!(self.angle, AngleType::Reflex | AngleType::Straight)
@@ -144,7 +180,7 @@ impl WavefrontVertex {
 }
 
 /// Classify infinite speed at a straight sector between two supporting normals.
-pub fn infinite_speed_type(
+pub(crate) fn infinite_speed_type(
     normal_a: Point2,
     normal_b: Point2,
     weight_a: f64,
@@ -166,7 +202,7 @@ pub fn infinite_speed_type(
 }
 
 /// C++ `WavefrontVertex`: orientation of `a.direction` then `b.direction`.
-/// LEFT_TURN → convex, COLLINEAR → straight, RIGHT_TURN → reflex.
+/// `LEFT_TURN` → convex, COLLINEAR → straight, `RIGHT_TURN` → reflex.
 pub(crate) fn vertex_angle_from_lines(a: SupportingLine, b: SupportingLine) -> AngleType {
     let d0 = a.direction;
     let d1 = b.direction;

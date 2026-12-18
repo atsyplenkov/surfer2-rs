@@ -31,8 +31,20 @@ pub use offset::{offset, OffsetPolyline};
 pub use propagator::Propagator;
 pub use stats::Stats;
 
+pub(crate) fn index(id: u32) -> usize {
+    usize::try_from(id).expect("mesh IDs fit in a platform index")
+}
+
+pub(crate) fn mesh_id(index: usize) -> u32 {
+    u32::try_from(index).expect("mesh indices fit in the 32-bit ID space")
+}
+
 /// Which planar component(s) to propagate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum ComponentMode {
     /// Single component index (0 = left of first input edge, 1 = right, …).
     Index(usize),
@@ -43,21 +55,28 @@ pub enum ComponentMode {
     AllSimultaneous,
 }
 
-/// Propagation options. Additive GraphML `edge-weight-additive` is not a
+/// Propagation options. Additive `GraphML` `edge-weight-additive` is not a
 /// field: upstream parses that attribute and never applies it. Only
 /// multiplicative `InputEdge::weight` (`edge-weight`) affects speed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Options {
+    /// Selects the regions to propagate and how their clocks advance.
     pub components: ComponentMode,
 }
 
 /// One-shot straight skeleton of a PSLG.
+///
+/// # Errors
+/// Reports failures in component selection, triangulation, propagation or face assembly.
 pub fn straight_skeleton(input: &Pslg, options: &Options) -> Result<Skeleton, SkeletonError> {
     let prop = Propagator::from_pslg(input, options)?;
     prop.into_skeleton()
 }
 
 /// Interior straight skeleton of a polygon with holes.
+///
+/// # Errors
+/// Reports failures in interior classification, propagation or face assembly.
 pub fn interior_straight_skeleton(polygon: &Polygon) -> Result<Skeleton, SkeletonError> {
     let prop = Propagator::from_polygon(polygon)?;
     prop.into_skeleton()

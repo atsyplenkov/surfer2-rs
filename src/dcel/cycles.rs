@@ -23,7 +23,7 @@ pub(super) fn connect_face_cycles(
         return Ok(Vec::new());
     }
     for (i, he) in halfedges.iter_mut().enumerate() {
-        let id = HalfEdgeId(i as u32);
+        let id = HalfEdgeId(crate::mesh_id(i));
         he.next = id;
         he.prev = id;
     }
@@ -100,7 +100,7 @@ pub(super) fn connect_face_cycles(
 
     let mut dest: Vec<u32> = halfedges
         .iter()
-        .map(|he| halfedges[he.twin.0 as usize].origin.0)
+        .map(|he| halfedges[crate::index(he.twin.0)].origin.0)
         .collect();
     pair_remaining_by_dest(halfedges, nodes, &dest);
     splice_remaining_into_cycles(halfedges, unbounded, &dest, faces.len());
@@ -131,11 +131,11 @@ fn bounded_cycles_look_complete(halfedges: &[HalfEdge], faces: &[Face], unbounde
         if he.face == unbounded {
             continue;
         }
-        let f = he.face.0 as usize;
+        let f = crate::index(he.face.0);
         if f < owned.len() {
             owned[f] += 1;
         }
-        if he.next.0 == i as u32 || he.prev.0 == i as u32 {
+        if he.next.0 == crate::mesh_id(i) || he.prev.0 == crate::mesh_id(i) {
             dangling += 1;
         }
     }
@@ -145,7 +145,7 @@ fn bounded_cycles_look_complete(halfedges: &[HalfEdge], faces: &[Face], unbounde
 
     let mut claimed = vec![false; n];
     for (fi, face) in faces.iter().enumerate() {
-        if fi as u32 == unbounded.0 {
+        if crate::mesh_id(fi) == unbounded.0 {
             continue;
         }
         let expect = owned.get(fi).copied().unwrap_or(0);
@@ -155,22 +155,24 @@ fn bounded_cycles_look_complete(halfedges: &[HalfEdge], faces: &[Face], unbounde
         let Some(start) = face.halfedge else {
             return false;
         };
-        let start = start.0 as usize;
-        if start >= n || halfedges[start].face.0 != fi as u32 {
+        let start = crate::index(start.0);
+        if start >= n || halfedges[start].face.0 != crate::mesh_id(fi) {
             return false;
         }
         let mut he = start;
         for count in 1..=expect {
             let cur = &halfedges[he];
-            let next = cur.next.0 as usize;
-            let prev = cur.prev.0 as usize;
+            let next = crate::index(cur.next.0);
+            let prev = crate::index(cur.prev.0);
             if next >= n || prev >= n || next == he {
                 return false;
             }
-            if halfedges[next].prev.0 != he as u32 || halfedges[prev].next.0 != he as u32 {
+            if halfedges[next].prev.0 != crate::mesh_id(he)
+                || halfedges[prev].next.0 != crate::mesh_id(he)
+            {
                 return false;
             }
-            if halfedges[next].face.0 != fi as u32 || claimed[he] {
+            if halfedges[next].face.0 != crate::mesh_id(fi) || claimed[he] {
                 return false;
             }
             claimed[he] = true;
@@ -209,9 +211,9 @@ fn link_ridge_pieces(
             let a = w[0].1;
             let b = w[1].1;
             link_successors(halfedges, a, b);
-            if (a as usize) < halfedges.len() && (b as usize) < halfedges.len() {
-                let ta = halfedges[a as usize].twin.0;
-                let tb = halfedges[b as usize].twin.0;
+            if crate::index(a) < halfedges.len() && crate::index(b) < halfedges.len() {
+                let ta = halfedges[crate::index(a)].twin.0;
+                let tb = halfedges[crate::index(b)].twin.0;
                 link_successors(halfedges, tb, ta);
             }
         }
@@ -286,16 +288,17 @@ fn walk_one_face(
                 let new_he = if side_of_f == 0 {
                     left
                 } else {
-                    halfedges[left as usize].twin.0
+                    halfedges[crate::index(left)].twin.0
                 };
-                if (new_he as usize) < halfedges.len() && halfedges[new_he as usize].face.0 == face
+                if crate::index(new_he) < halfedges.len()
+                    && halfedges[crate::index(new_he)].face.0 == face
                 {
                     if let Some(p) = prev_he {
                         link_successors(halfedges, p, new_he);
-                    } else if (face as usize) < faces.len()
-                        && faces[face as usize].halfedge.is_none()
+                    } else if crate::index(face) < faces.len()
+                        && faces[crate::index(face)].halfedge.is_none()
                     {
-                        faces[face as usize].halfedge = Some(HalfEdgeId(new_he));
+                        faces[crate::index(face)].halfedge = Some(HalfEdgeId(new_he));
                     }
                     prev_he = Some(new_he);
                 }
@@ -357,14 +360,15 @@ enum FaceWalkError {
 }
 
 fn link_successors(halfedges: &mut [HalfEdge], from: u32, to: u32) {
-    let from = from as usize;
-    let to = to as usize;
+    let from = crate::index(from);
+    let to = crate::index(to);
     if from >= halfedges.len() || to >= halfedges.len() || from == to {
         return;
     }
-    if halfedges[from].next.0 == from as u32 && halfedges[to].prev.0 == to as u32 {
-        halfedges[from].next = HalfEdgeId(to as u32);
-        halfedges[to].prev = HalfEdgeId(from as u32);
+    if halfedges[from].next.0 == crate::mesh_id(from) && halfedges[to].prev.0 == crate::mesh_id(to)
+    {
+        halfedges[from].next = HalfEdgeId(crate::mesh_id(to));
+        halfedges[to].prev = HalfEdgeId(crate::mesh_id(from));
     }
 }
 
@@ -418,11 +422,7 @@ fn next_on_face(
                 return Err(FaceWalkError::MissingVertex { vertex: n });
             }
             let nv = &kt.vertices[n];
-            side_of_f = if nv.prev_vertex[0] == Some(prev_v) {
-                0
-            } else {
-                1
-            };
+            side_of_f = usize::from(nv.prev_vertex[0] != Some(prev_v));
             cur_v = n;
         }
 
@@ -447,18 +447,18 @@ fn splice_remaining_into_cycles(
     let n = halfedges.len();
     let mut by_face = None;
     for start in 0..n {
-        if halfedges[start].face == unbounded || halfedges[start].prev.0 != start as u32 {
+        if halfedges[start].face == unbounded || halfedges[start].prev.0 != crate::mesh_id(start) {
             continue;
         }
         let mut end = start;
         for _ in 0..n {
-            let next = halfedges[end].next.0 as usize;
+            let next = crate::index(halfedges[end].next.0);
             if next == end {
                 break;
             }
             end = next;
         }
-        if halfedges[end].next.0 != end as u32 {
+        if halfedges[end].next.0 != crate::mesh_id(end) {
             continue;
         }
         // Splicing changes links, never ownership. Index once, in the same
@@ -467,23 +467,25 @@ fn splice_remaining_into_cycles(
             let mut buckets = vec![Vec::new(); face_count];
             for (i, he) in halfedges.iter().enumerate() {
                 if he.face != unbounded {
-                    buckets[he.face.0 as usize].push(i);
+                    buckets[crate::index(he.face.0)].push(i);
                 }
             }
             buckets
         });
-        for &pred in &candidates[halfedges[start].face.0 as usize] {
-            if halfedges[pred].next.0 == pred as u32 || dest[pred] != halfedges[start].origin.0 {
+        for &pred in &candidates[crate::index(halfedges[start].face.0)] {
+            if halfedges[pred].next.0 == crate::mesh_id(pred)
+                || dest[pred] != halfedges[start].origin.0
+            {
                 continue;
             }
-            let succ = halfedges[pred].next.0 as usize;
+            let succ = crate::index(halfedges[pred].next.0);
             if dest[end] != halfedges[succ].origin.0 {
                 continue;
             }
-            halfedges[pred].next = HalfEdgeId(start as u32);
-            halfedges[start].prev = HalfEdgeId(pred as u32);
-            halfedges[end].next = HalfEdgeId(succ as u32);
-            halfedges[succ].prev = HalfEdgeId(end as u32);
+            halfedges[pred].next = HalfEdgeId(crate::mesh_id(start));
+            halfedges[start].prev = HalfEdgeId(crate::mesh_id(pred));
+            halfedges[end].next = HalfEdgeId(crate::mesh_id(succ));
+            halfedges[succ].prev = HalfEdgeId(crate::mesh_id(end));
             break;
         }
     }
@@ -505,12 +507,14 @@ fn he_starts_reciprocal_cycle(halfedges: &[HalfEdge], start: usize, face: u32) -
         if cur.face.0 != face {
             return false;
         }
-        let next = cur.next.0 as usize;
-        let prev = cur.prev.0 as usize;
+        let next = crate::index(cur.next.0);
+        let prev = crate::index(cur.prev.0);
         if next >= n || prev >= n || next == he {
             return false;
         }
-        if halfedges[next].prev.0 != he as u32 || halfedges[prev].next.0 != he as u32 {
+        if halfedges[next].prev.0 != crate::mesh_id(he)
+            || halfedges[prev].next.0 != crate::mesh_id(he)
+        {
             return false;
         }
         he = next;
@@ -525,7 +529,7 @@ fn he_starts_reciprocal_cycle(halfedges: &[HalfEdge], start: usize, face: u32) -
 fn attach_free_ends(halfedges: &mut [HalfEdge], unbounded: FaceId, dest: &[u32]) {
     let n = halfedges.len();
     let (mut starts, _) = leftover_face_node_buckets(halfedges, dest, |i| {
-        halfedges[i].face != unbounded && halfedges[i].prev.0 == i as u32
+        halfedges[i].face != unbounded && halfedges[i].prev.0 == crate::mesh_id(i)
     });
     let mut grew = true;
     let mut guard = 0;
@@ -536,7 +540,7 @@ fn attach_free_ends(halfedges: &mut [HalfEdge], unbounded: FaceId, dest: &[u32])
             break;
         }
         for i in 0..n {
-            if halfedges[i].face == unbounded || halfedges[i].next.0 != i as u32 {
+            if halfedges[i].face == unbounded || halfedges[i].next.0 != crate::mesh_id(i) {
                 continue;
             }
             let key = (halfedges[i].face.0, dest[i]);
@@ -545,7 +549,7 @@ fn attach_free_ends(halfedges: &mut [HalfEdge], unbounded: FaceId, dest: &[u32])
             };
             let mut found = None;
             for &j in cands {
-                if i == j || halfedges[j].prev.0 != j as u32 {
+                if i == j || halfedges[j].prev.0 != crate::mesh_id(j) {
                     continue;
                 }
                 if found.is_some() {
@@ -555,8 +559,8 @@ fn attach_free_ends(halfedges: &mut [HalfEdge], unbounded: FaceId, dest: &[u32])
                 found = Some(j);
             }
             if let Some(j) = found {
-                halfedges[i].next = HalfEdgeId(j as u32);
-                halfedges[j].prev = HalfEdgeId(i as u32);
+                halfedges[i].next = HalfEdgeId(crate::mesh_id(j));
+                halfedges[j].prev = HalfEdgeId(crate::mesh_id(i));
                 if let Some(v) = starts.get_mut(&key) {
                     v.retain(|&x| x != j);
                 }
@@ -576,7 +580,7 @@ fn rebuild_incomplete_faces(
     let mut by_face = vec![Vec::new(); faces.len()];
     for (i, he) in halfedges.iter().enumerate() {
         if he.face != unbounded {
-            by_face[he.face.0 as usize].push(i);
+            by_face[crate::index(he.face.0)].push(i);
         }
     }
     for (face_id, face_halfedges) in by_face.into_iter().enumerate() {
@@ -585,8 +589,8 @@ fn rebuild_incomplete_faces(
             || face.halfedge.is_some_and(|root| {
                 cycle_covers_face(
                     halfedges,
-                    root.0 as usize,
-                    face_id as u32,
+                    crate::index(root.0),
+                    crate::mesh_id(face_id),
                     face_halfedges.len(),
                 )
             })
@@ -595,8 +599,8 @@ fn rebuild_incomplete_faces(
         }
 
         for &i in &face_halfedges {
-            halfedges[i].next = HalfEdgeId(i as u32);
-            halfedges[i].prev = HalfEdgeId(i as u32);
+            halfedges[i].next = HalfEdgeId(crate::mesh_id(i));
+            halfedges[i].prev = HalfEdgeId(crate::mesh_id(i));
         }
         let mut outgoing: HashMap<u32, Vec<usize>> = sewing_map(face_halfedges.len());
         let mut incoming: HashMap<u32, Vec<usize>> = sewing_map(face_halfedges.len());
@@ -609,11 +613,13 @@ fn rebuild_incomplete_faces(
                 continue;
             };
             for (from, to) in pair_at_vertex(halfedges, nodes, dest, *node, ins, outs) {
-                halfedges[from].next = HalfEdgeId(to as u32);
-                halfedges[to].prev = HalfEdgeId(from as u32);
+                halfedges[from].next = HalfEdgeId(crate::mesh_id(to));
+                halfedges[to].prev = HalfEdgeId(crate::mesh_id(from));
             }
         }
-        face.halfedge = face_halfedges.first().map(|&i| HalfEdgeId(i as u32));
+        face.halfedge = face_halfedges
+            .first()
+            .map(|&i| HalfEdgeId(crate::mesh_id(i)));
     }
 }
 
@@ -629,18 +635,18 @@ fn close_infinity_gaps(
         if he.face == unbounded {
             continue;
         }
-        if he.next.0 == i as u32 {
-            ends[he.face.0 as usize].push(i);
+        if he.next.0 == crate::mesh_id(i) {
+            ends[crate::index(he.face.0)].push(i);
         }
-        if he.prev.0 == i as u32 {
-            starts[he.face.0 as usize].push(i);
+        if he.prev.0 == crate::mesh_id(i) {
+            starts[crate::index(he.face.0)].push(i);
         }
     }
     let mut gaps = Vec::new();
     for face in 0..faces.len() {
         if let ([end], [start]) = (ends[face].as_slice(), starts[face].as_slice()) {
             gaps.push((
-                face as u32,
+                crate::mesh_id(face),
                 *end,
                 *start,
                 dest[*end],
@@ -661,12 +667,12 @@ fn close_infinity_gaps(
         };
         let (face_a, end_a, start_a, from, to) = gaps[i];
         let (face_b, end_b, start_b, _, _) = gaps[j];
-        let a = halfedges.len() as u32;
+        let a = crate::mesh_id(halfedges.len());
         let b = a + 1;
         halfedges.push(HalfEdge {
             twin: HalfEdgeId(b),
-            next: HalfEdgeId(start_a as u32),
-            prev: HalfEdgeId(end_a as u32),
+            next: HalfEdgeId(crate::mesh_id(start_a)),
+            prev: HalfEdgeId(crate::mesh_id(end_a)),
             face: FaceId(face_a),
             origin: NodeId(from),
             geometry: ArcGeometry::InfinityChord,
@@ -674,8 +680,8 @@ fn close_infinity_gaps(
         });
         halfedges.push(HalfEdge {
             twin: HalfEdgeId(a),
-            next: HalfEdgeId(start_b as u32),
-            prev: HalfEdgeId(end_b as u32),
+            next: HalfEdgeId(crate::mesh_id(start_b)),
+            prev: HalfEdgeId(crate::mesh_id(end_b)),
             face: FaceId(face_b),
             origin: NodeId(to),
             geometry: ArcGeometry::InfinityChord,
@@ -699,12 +705,12 @@ fn close_infinity_gaps(
             continue;
         }
         let (face, end, start, from, to) = gaps[i];
-        let a = halfedges.len() as u32;
+        let a = crate::mesh_id(halfedges.len());
         let b = a + 1;
         halfedges.push(HalfEdge {
             twin: HalfEdgeId(b),
-            next: HalfEdgeId(start as u32),
-            prev: HalfEdgeId(end as u32),
+            next: HalfEdgeId(crate::mesh_id(start)),
+            prev: HalfEdgeId(crate::mesh_id(end)),
             face: FaceId(face),
             origin: NodeId(from),
             geometry: ArcGeometry::InfinityChord,
@@ -732,8 +738,8 @@ fn cycle_covers_face(halfedges: &[HalfEdge], start: usize, face: u32, expected: 
         if he >= halfedges.len() || halfedges[he].face.0 != face {
             return false;
         }
-        let next = halfedges[he].next.0 as usize;
-        if next >= halfedges.len() || halfedges[next].prev.0 != he as u32 {
+        let next = crate::index(halfedges[he].next.0);
+        if next >= halfedges.len() || halfedges[next].prev.0 != crate::mesh_id(he) {
             return false;
         }
         he = next;
@@ -746,17 +752,17 @@ fn cycle_covers_face(halfedges: &[HalfEdge], start: usize, face: u32, expected: 
 
 fn repair_face_halfedges(halfedges: &[HalfEdge], faces: &mut [Face], unbounded: FaceId) {
     for (fi, face) in faces.iter_mut().enumerate() {
-        if fi as u32 == unbounded.0 {
+        if crate::mesh_id(fi) == unbounded.0 {
             continue;
         }
         if let Some(h) = face.halfedge {
-            if he_starts_reciprocal_cycle(halfedges, h.0 as usize, fi as u32) {
+            if he_starts_reciprocal_cycle(halfedges, crate::index(h.0), crate::mesh_id(fi)) {
                 continue;
             }
         }
         face.halfedge = (0..halfedges.len())
-            .find(|&i| he_starts_reciprocal_cycle(halfedges, i, fi as u32))
-            .map(|i| HalfEdgeId(i as u32));
+            .find(|&i| he_starts_reciprocal_cycle(halfedges, i, crate::mesh_id(fi)))
+            .map(|i| HalfEdgeId(crate::mesh_id(i)));
     }
 }
 
@@ -772,7 +778,7 @@ pub(super) fn validate_bounded_face_cycles(
 
     let mut owned = vec![0usize; faces.len()];
     for he in halfedges {
-        let f = he.face.0 as usize;
+        let f = crate::index(he.face.0);
         if f < owned.len() && he.face != unbounded {
             owned[f] += 1;
         }
@@ -780,7 +786,7 @@ pub(super) fn validate_bounded_face_cycles(
 
     let mut claimed = vec![false; n];
     for (fi, face) in faces.iter().enumerate() {
-        if fi as u32 == unbounded.0 {
+        if crate::mesh_id(fi) == unbounded.0 {
             continue;
         }
         if owned.get(fi).copied().unwrap_or(0) > 0 && face.halfedge.is_none() {
@@ -794,86 +800,7 @@ pub(super) fn validate_bounded_face_cycles(
         let Some(start) = face.halfedge else {
             continue;
         };
-        let start = start.0 as usize;
-        if start >= n {
-            return Err(SkeletonError::IncompleteFaceCycle {
-                detail: format!(
-                    "stage=bounded-validation face={fi} halfedge={start}: root out of range"
-                ),
-            });
-        }
-        if halfedges[start].face.0 as usize != fi {
-            return Err(SkeletonError::IncompleteFaceCycle {
-                detail: format!(
-                    "stage=bounded-validation face={fi} halfedge={start}: root is on face {}",
-                    halfedges[start].face.0
-                ),
-            });
-        }
-        if halfedges[start].next.0 == start as u32 {
-            return Err(SkeletonError::IncompleteFaceCycle {
-                detail: format!(
-                    "stage=bounded-validation face={fi} halfedge={start}: root is a self-loop"
-                ),
-            });
-        }
-        let mut he = start;
-        let mut guard = 0;
-        loop {
-            guard += 1;
-            if guard > n + 2 {
-                return Err(SkeletonError::IncompleteFaceCycle {
-                    detail: format!(
-                        "stage=bounded-validation face={fi} halfedge={he}: cycle did not close"
-                    ),
-                });
-            }
-            let cur = &halfedges[he];
-            if cur.face.0 as usize != fi {
-                return Err(SkeletonError::IncompleteFaceCycle {
-                    detail: format!(
-                        "stage=bounded-validation face={fi} halfedge={he}: walk entered face {}",
-                        cur.face.0
-                    ),
-                });
-            }
-            let next = cur.next.0 as usize;
-            let prev = cur.prev.0 as usize;
-            if next >= n || prev >= n {
-                return Err(SkeletonError::IncompleteFaceCycle {
-                    detail: format!(
-                        "stage=bounded-validation face={fi} halfedge={he}: next/prev out of range"
-                    ),
-                });
-            }
-            if halfedges[next].prev.0 != he as u32 || halfedges[prev].next.0 != he as u32 {
-                return Err(SkeletonError::IncompleteFaceCycle {
-                    detail: format!(
-                        "stage=bounded-validation face={fi} halfedge={he}: next/prev not reciprocal"
-                    ),
-                });
-            }
-            if halfedges[next].face.0 as usize != fi {
-                return Err(SkeletonError::IncompleteFaceCycle {
-                    detail: format!(
-                        "stage=bounded-validation face={fi} halfedge={he}: next is on face {}",
-                        halfedges[next].face.0
-                    ),
-                });
-            }
-            if claimed[he] {
-                return Err(SkeletonError::IncompleteFaceCycle {
-                    detail: format!(
-                        "stage=bounded-validation face={fi} halfedge={he}: claimed twice"
-                    ),
-                });
-            }
-            claimed[he] = true;
-            he = next;
-            if he == start {
-                break;
-            }
-        }
+        validate_face_cycle(halfedges, fi, crate::index(start.0), &mut claimed)?;
     }
     for (i, he) in halfedges.iter().enumerate() {
         if he.face == unbounded {
@@ -886,6 +813,95 @@ pub(super) fn validate_bounded_face_cycles(
                     he.face.0
                 ),
             });
+        }
+    }
+    Ok(())
+}
+
+fn validate_face_cycle(
+    halfedges: &[HalfEdge],
+    fi: usize,
+    start: usize,
+    claimed: &mut [bool],
+) -> Result<(), SkeletonError> {
+    let n = halfedges.len();
+    if start >= n {
+        return Err(SkeletonError::IncompleteFaceCycle {
+            detail: format!(
+                "stage=bounded-validation face={fi} halfedge={start}: root out of range"
+            ),
+        });
+    }
+    if crate::index(halfedges[start].face.0) != fi {
+        return Err(SkeletonError::IncompleteFaceCycle {
+            detail: format!(
+                "stage=bounded-validation face={fi} halfedge={start}: root is on face {}",
+                halfedges[start].face.0
+            ),
+        });
+    }
+    if halfedges[start].next.0 == crate::mesh_id(start) {
+        return Err(SkeletonError::IncompleteFaceCycle {
+            detail: format!(
+                "stage=bounded-validation face={fi} halfedge={start}: root is a self-loop"
+            ),
+        });
+    }
+    let mut he = start;
+    let mut guard = 0;
+    loop {
+        guard += 1;
+        if guard > n + 2 {
+            return Err(SkeletonError::IncompleteFaceCycle {
+                detail: format!(
+                    "stage=bounded-validation face={fi} halfedge={he}: cycle did not close"
+                ),
+            });
+        }
+        let cur = &halfedges[he];
+        if crate::index(cur.face.0) != fi {
+            return Err(SkeletonError::IncompleteFaceCycle {
+                detail: format!(
+                    "stage=bounded-validation face={fi} halfedge={he}: walk entered face {}",
+                    cur.face.0
+                ),
+            });
+        }
+        let next = crate::index(cur.next.0);
+        let prev = crate::index(cur.prev.0);
+        if next >= n || prev >= n {
+            return Err(SkeletonError::IncompleteFaceCycle {
+                detail: format!(
+                    "stage=bounded-validation face={fi} halfedge={he}: next/prev out of range"
+                ),
+            });
+        }
+        if halfedges[next].prev.0 != crate::mesh_id(he)
+            || halfedges[prev].next.0 != crate::mesh_id(he)
+        {
+            return Err(SkeletonError::IncompleteFaceCycle {
+                detail: format!(
+                    "stage=bounded-validation face={fi} halfedge={he}: next/prev not reciprocal"
+                ),
+            });
+        }
+        if crate::index(halfedges[next].face.0) != fi {
+            return Err(SkeletonError::IncompleteFaceCycle {
+                detail: format!(
+                    "stage=bounded-validation face={fi} halfedge={he}: next is on face {}",
+                    halfedges[next].face.0
+                ),
+            });
+        }
+        if claimed[he] {
+            return Err(SkeletonError::IncompleteFaceCycle {
+                detail: format!("stage=bounded-validation face={fi} halfedge={he}: claimed twice"),
+            });
+        }
+        claimed[he] = true;
+        he = next;
+        if he == start {
+            break;
         }
     }
     Ok(())
@@ -921,8 +937,9 @@ fn leftover_face_node_buckets(
 /// Pair leftover self-loops by (face, dest → origin). Unique at a node, or
 /// smallest CCW turn when several halfedges share a vertex on one face.
 fn pair_remaining_by_dest(halfedges: &mut [HalfEdge], nodes: &[Node], dest: &[u32]) {
-    let (outgoing, incoming) =
-        leftover_face_node_buckets(halfedges, dest, |i| halfedges[i].next.0 == i as u32);
+    let (outgoing, incoming) = leftover_face_node_buckets(halfedges, dest, |i| {
+        halfedges[i].next.0 == crate::mesh_id(i)
+    });
 
     // Fx hasher keeps key visit order deterministic across runs.
     for (key, outs) in &outgoing {
@@ -934,9 +951,10 @@ fn pair_remaining_by_dest(halfedges: &mut [HalfEdge], nodes: &[Node], dest: &[u3
             if i == j {
                 continue;
             }
-            if halfedges[i].next.0 == i as u32 && halfedges[j].prev.0 == j as u32 {
-                halfedges[i].next = HalfEdgeId(j as u32);
-                halfedges[j].prev = HalfEdgeId(i as u32);
+            if halfedges[i].next.0 == crate::mesh_id(i) && halfedges[j].prev.0 == crate::mesh_id(j)
+            {
+                halfedges[i].next = HalfEdgeId(crate::mesh_id(j));
+                halfedges[j].prev = HalfEdgeId(crate::mesh_id(i));
             }
         }
     }
@@ -957,13 +975,13 @@ fn pair_at_vertex(
         return Vec::new();
     }
 
-    let origin_pt = nodes.get(node as usize).and_then(|n| n.point);
+    let origin_pt = nodes.get(crate::index(node)).and_then(|n| n.point);
     let angle_of = |he: usize| -> f64 {
         let Some(o) = origin_pt else {
-            return he as f64;
+            return f64::from(crate::mesh_id(he));
         };
-        let Some(dpt) = nodes.get(dest[he] as usize).and_then(|n| n.point) else {
-            return he as f64;
+        let Some(dpt) = nodes.get(crate::index(dest[he])).and_then(|n| n.point) else {
+            return f64::from(crate::mesh_id(he));
         };
         (dpt.y - o.y).atan2(dpt.x - o.x)
     };
@@ -974,7 +992,7 @@ fn pair_at_vertex(
         if unused_out.is_empty() {
             break;
         }
-        let twin = halfedges[i].twin.0 as usize;
+        let twin = crate::index(halfedges[i].twin.0);
         let from = if twin < halfedges.len() {
             angle_of(twin)
         } else {

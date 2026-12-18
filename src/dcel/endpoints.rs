@@ -13,9 +13,9 @@ use crate::triangulation::kinetic::{ArcEnd, ArcRecord};
 use crate::triangulation::KineticTriangulation;
 use crate::wavefront::vertex::VertexId;
 
-/// Collapse a TraceAt onto Stop when the landing is this close to the ridge
+/// Collapse a `TraceAt` onto Stop when the landing is this close to the ridge
 /// endpoint (metres). Prevents a micro ridge piece that breaks face cycles
-/// while still allowing real mid-edge TraceAt splits further from the stop.
+/// while still allowing real mid-edge `TraceAt` splits further from the stop.
 const TRACE_AT_NEAR_STOP_EPS: f64 = 1e-3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,11 +49,11 @@ fn slotmap_key(v: VertexId) -> u64 {
     v.data().as_ffi()
 }
 
-/// Union EndKeys whose positions are within `tolerance`.
+/// Union `EndKeys` whose positions are within `tolerance`.
 ///
 /// Compares only spatial neighbours (cell size = tolerance). Same merge
 /// predicate as the former all-pairs-in-bucket scan; bins only choose which
-/// pairs are tested. Pair selection uses endpoint index order, not HashMap
+/// pairs are tested. Pair selection uses endpoint index order, not `HashMap`
 /// visit order, so union topology does not depend on hasher iteration.
 ///
 /// `tolerance` must be positive and finite (callers use footprint-extent × ε × 256).
@@ -61,9 +61,17 @@ fn union_nearby_ends(uf: &mut EndpointUf, ends: &[(EndKey, Point2)], tolerance: 
     if ends.len() < 2 {
         return;
     }
-    debug_assert!(tolerance > 0.0 && tolerance.is_finite());
+    debug_assert!(
+        tolerance > 0.0 && tolerance.is_finite(),
+        "invalid junction tolerance {tolerance}"
+    );
 
     let inv_cell = 1.0 / tolerance;
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "Floor selects the containing cell, saturating at the signed grid limits"
+    )]
     let cell_of = |p: Point2| -> (i64, i64) {
         (
             (p.x * inv_cell).floor() as i64,
@@ -191,12 +199,12 @@ impl EndpointUf {
 
     fn find(&mut self, k: EndKey) -> EndKey {
         let p = *self.parent.entry(k).or_insert(k);
-        if p != k {
+        if p == k {
+            k
+        } else {
             let r = self.find(p);
             self.parent.insert(k, r);
             r
-        } else {
-            k
         }
     }
 
@@ -249,7 +257,7 @@ pub(super) fn ensure_node(
     if let Some(&i) = root_node.get(&r) {
         return NodeId(i);
     }
-    let id = nodes.len() as u32;
+    let id = crate::mesh_id(nodes.len());
     nodes.push(Node {
         point: Some(p),
         time,
@@ -270,21 +278,21 @@ pub(super) fn round_face_events(nodes: &mut [Node], edges: &mut [HalfEdge], unbo
             continue;
         }
         for side in [base.prev, base.next] {
-            let bound = &edges[side.0 as usize];
+            let bound = &edges[crate::index(side.0)];
             let ArcGeometry::Segment(seg) = bound.geometry else {
                 continue;
             };
-            let a = nodes[bound.origin.0 as usize].time;
-            let b = nodes[edges[bound.twin.0 as usize].origin.0 as usize].time;
-            if a.min(b) != 0.0 {
+            let start_time = nodes[crate::index(bound.origin.0)].time;
+            let end_time = nodes[crate::index(edges[crate::index(bound.twin.0)].origin.0)].time;
+            if start_time.min(end_time) != 0.0 {
                 continue;
             }
-            let mut j = base.next.0 as usize;
-            while j != i {
-                let edge = &edges[j];
-                j = edge.next.0 as usize;
-                let node = &nodes[edge.origin.0 as usize];
-                if node.time <= 0.0 || node.time >= a.max(b) {
+            let mut cursor = crate::index(base.next.0);
+            while cursor != i {
+                let edge = &edges[cursor];
+                cursor = crate::index(edge.next.0);
+                let node = &nodes[crate::index(edge.origin.0)];
+                if node.time <= 0.0 || node.time >= start_time.max(end_time) {
                     continue;
                 }
                 let ArcGeometry::Segment(original) = edge.geometry else {
@@ -306,7 +314,7 @@ pub(super) fn round_face_events(nodes: &mut [Node], edges: &mut [HalfEdge], unbo
                             points
                         });
                         if points.insert(q.to_bits()) {
-                            nodes[edge.origin.0 as usize].point = Some(q);
+                            nodes[crate::index(edge.origin.0)].point = Some(q);
                             break;
                         }
                     }
@@ -316,11 +324,15 @@ pub(super) fn round_face_events(nodes: &mut [Node], edges: &mut [HalfEdge], unbo
     }
     if occupied.is_some() {
         for i in 0..edges.len() {
-            let dest = edges[edges[i].twin.0 as usize].origin;
+            let dest = edges[crate::index(edges[i].twin.0)].origin;
             let edge = &mut edges[i];
             if let ArcGeometry::Segment(s) = &mut edge.geometry {
-                s.start = nodes[edge.origin.0 as usize].point.unwrap();
-                s.end = nodes[dest.0 as usize].point.unwrap();
+                s.start = nodes[crate::index(edge.origin.0)]
+                    .point
+                    .expect("finite segments have finite endpoint nodes");
+                s.end = nodes[crate::index(dest.0)]
+                    .point
+                    .expect("finite segments have finite endpoint nodes");
             }
         }
     }
@@ -383,67 +395,45 @@ fn split_traced(
     let t0b = t0.to_bits();
     let mut pts: Vec<(ArcEnd, f64, Point2)> = vec![(ArcEnd::Start(v), t0, arc.start)];
 
-    match (arc.end, arc.end_time) {
-        (Some(end), Some(et)) => {
-            let etb = et.to_bits();
-            let mut extra = Vec::new();
-            for &(tb, p) in hits {
-                let t = f64::from_bits(tb);
-                if tb == t0b {
-                    extra.push((
-                        end_key(ArcEnd::TraceAt {
-                            vertex: v,
-                            time_bits: tb,
-                        }),
-                        EndKey::start(v),
-                    ));
-                    continue;
-                }
-                if tb == etb {
-                    extra.push((
-                        end_key(ArcEnd::TraceAt {
-                            vertex: v,
-                            time_bits: tb,
-                        }),
-                        EndKey::stop(v),
-                    ));
-                    continue;
-                }
-                // Near-degenerate TraceAt just before Stop: share the stop
-                // node instead of emitting a micro ridge piece. Real mid-edge
-                // landings stay metres from the endpoint on GIS inputs.
-                if t > t0 && t < et && p.distance_to(end) <= TRACE_AT_NEAR_STOP_EPS {
-                    extra.push((
-                        end_key(ArcEnd::TraceAt {
-                            vertex: v,
-                            time_bits: tb,
-                        }),
-                        EndKey::stop(v),
-                    ));
-                    continue;
-                }
-                if t > t0 && t < et {
-                    pts.push((
-                        ArcEnd::TraceAt {
-                            vertex: v,
-                            time_bits: tb,
-                        },
-                        t,
-                        p,
-                    ));
-                }
+    if let (Some(end), Some(et)) = (arc.end, arc.end_time) {
+        let etb = et.to_bits();
+        let mut extra = Vec::new();
+        for &(tb, p) in hits {
+            let t = f64::from_bits(tb);
+            if tb == t0b {
+                extra.push((
+                    end_key(ArcEnd::TraceAt {
+                        vertex: v,
+                        time_bits: tb,
+                    }),
+                    EndKey::start(v),
+                ));
+                continue;
             }
-            pts.push((ArcEnd::Stop(v), et, end));
-            let (pieces, u) = pieces_between(arc, &pts);
-            extra.extend(u);
-            (pieces, extra)
-        }
-        _ => {
-            for &(tb, p) in hits {
-                let t = f64::from_bits(tb);
-                if tb == t0b || t <= t0 {
-                    continue;
-                }
+            if tb == etb {
+                extra.push((
+                    end_key(ArcEnd::TraceAt {
+                        vertex: v,
+                        time_bits: tb,
+                    }),
+                    EndKey::stop(v),
+                ));
+                continue;
+            }
+            // Near-degenerate TraceAt just before Stop: share the stop
+            // node instead of emitting a micro ridge piece. Real mid-edge
+            // landings stay metres from the endpoint on GIS inputs.
+            if t > t0 && t < et && p.distance_to(end) <= TRACE_AT_NEAR_STOP_EPS {
+                extra.push((
+                    end_key(ArcEnd::TraceAt {
+                        vertex: v,
+                        time_bits: tb,
+                    }),
+                    EndKey::stop(v),
+                ));
+                continue;
+            }
+            if t > t0 && t < et {
                 pts.push((
                     ArcEnd::TraceAt {
                         vertex: v,
@@ -453,25 +443,44 @@ fn split_traced(
                     p,
                 ));
             }
-            if pts.len() == 1 {
-                return (vec![arc.clone()], Vec::new());
+        }
+        pts.push((ArcEnd::Stop(v), et, end));
+        let (pieces, u) = pieces_between(arc, &pts);
+        extra.extend(u);
+        (pieces, extra)
+    } else {
+        for &(tb, p) in hits {
+            let t = f64::from_bits(tb);
+            if tb == t0b || t <= t0 {
+                continue;
             }
-            let (mut out, unions) = pieces_between(arc, &pts);
-            if let Some(&(id, t, p)) = pts.last() {
-                let mut ray = arc.clone();
-                ray.start = p;
-                ray.end = None;
-                ray.start_time = t;
-                ray.end_time = None;
-                ray.start_end = id;
-                ray.end_end = None;
-                out.push(ray);
-            }
-            if out.is_empty() {
-                (vec![arc.clone()], unions)
-            } else {
-                (out, unions)
-            }
+            pts.push((
+                ArcEnd::TraceAt {
+                    vertex: v,
+                    time_bits: tb,
+                },
+                t,
+                p,
+            ));
+        }
+        if pts.len() == 1 {
+            return (vec![arc.clone()], Vec::new());
+        }
+        let (mut out, unions) = pieces_between(arc, &pts);
+        if let Some(&(id, t, p)) = pts.last() {
+            let mut ray = arc.clone();
+            ray.start = p;
+            ray.end = None;
+            ray.start_time = t;
+            ray.end_time = None;
+            ray.start_end = id;
+            ray.end_end = None;
+            out.push(ray);
+        }
+        if out.is_empty() {
+            (vec![arc.clone()], unions)
+        } else {
+            (out, unions)
         }
     }
 }

@@ -2,30 +2,30 @@
 //!
 //! Upstream: `Polynomial_1` usage in `cgaltools.*` / `KineticTriangle::get_generic_collapse_time`.
 
+use super::RootFormula;
+
 /// Dense polynomial a0 + a1 t + a2 t^2 (degree ≤ 2) with f64 coefficients (fast kernel).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Poly2 {
+pub(crate) struct Poly2 {
     pub c: [f64; 3],
 }
 
 impl Poly2 {
-    pub fn quadratic(a0: f64, a1: f64, a2: f64) -> Self {
+    pub(crate) fn quadratic(a0: f64, a1: f64, a2: f64) -> Self {
         Self { c: [a0, a1, a2] }
     }
 
-    pub fn degree(self) -> u8 {
-        if self.c[2] != 0.0 {
-            2
-        } else if self.c[1] != 0.0 {
-            1
+    pub(crate) fn degree(self) -> u8 {
+        if self.c[2] == 0.0 {
+            u8::from(self.c[1] != 0.0)
         } else {
-            0
+            2
         }
     }
 
     /// First root at or after `now`. Degree 2 prefers x1 when the leading
     /// coefficient is negative, otherwise x0, then falls back to the later root.
-    pub fn next_root_from(self, now: f64) -> Option<f64> {
+    pub(crate) fn next_root_from(self, now: f64) -> Option<f64> {
         match self.degree() {
             0 => {
                 if self.c[0] == 0.0 {
@@ -47,7 +47,8 @@ impl Poly2 {
                 }
             }
             2 => {
-                let roots = solve_quadratic_f64(self.c[2], self.c[1], self.c[0], false);
+                let roots =
+                    solve_quadratic_f64(self.c[2], self.c[1], self.c[0], RootFormula::Direct);
                 if roots.count == 0 {
                     return None;
                 }
@@ -66,7 +67,11 @@ impl Poly2 {
 
     /// C++ `KineticTriangle::get_generic_collapse_time`: leading-sign rules for
     /// which root is a collapse (reject area-zero-and-increasing at `now`).
-    pub fn generic_collapse_time(self, now: f64, stable: bool) -> Option<f64> {
+    #[expect(
+        clippy::float_cmp,
+        reason = "Only roots exactly at the current time need the leading-sign test"
+    )]
+    pub(crate) fn generic_collapse_time(self, now: f64, formula: RootFormula) -> Option<f64> {
         match self.degree() {
             0 => {
                 if self.c[0] == 0.0 {
@@ -95,7 +100,7 @@ impl Poly2 {
                 }
             }
             2 => {
-                let roots = solve_quadratic_f64(self.c[2], self.c[1], self.c[0], stable);
+                let roots = solve_quadratic_f64(self.c[2], self.c[1], self.c[0], formula);
                 if roots.count == 0 {
                     return None;
                 }
@@ -120,16 +125,16 @@ impl Poly2 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct QuadraticRoots {
+pub(super) struct QuadraticRoots {
     pub count: u8,
-    /// Ordered roots x0 ≤ x1 when count ≥ 1; repeated root when count==1 and is_square.
+    /// Ordered roots x0 ≤ x1 when count ≥ 1; repeated root when count==1 and `is_square`.
     pub x0: f64,
     pub x1: f64,
     pub is_square: bool,
 }
 
 /// Upstream `solve_quadratic`: radicand b²−4ac; ordered roots.
-pub fn solve_quadratic_f64(a: f64, b: f64, c: f64, stable: bool) -> QuadraticRoots {
+pub(super) fn solve_quadratic_f64(a: f64, b: f64, c: f64, formula: RootFormula) -> QuadraticRoots {
     // Expect degree 2: a != 0
     let rad = b * b - 4.0 * a * c;
     if rad < 0.0 {
@@ -145,7 +150,7 @@ pub fn solve_quadratic_f64(a: f64, b: f64, c: f64, stable: bool) -> QuadraticRoo
     // to cancellation, putting a flip before a constraint collapse. Use
     // the product of the roots for bounded unit-speed spoke events only;
     // other events retain the upstream double evaluation order.
-    let (mut r0, mut r1) = if stable && rad > 0.0 {
+    let (mut r0, mut r1) = if formula == RootFormula::Stable && rad > 0.0 {
         let q = -0.5 * (b + sqrt_rad.copysign(b));
         (q / a, c / q)
     } else {
@@ -172,10 +177,10 @@ pub fn solve_quadratic_f64(a: f64, b: f64, c: f64, stable: bool) -> QuadraticRoo
 }
 
 /// Determinant polynomial of three kinetic vertices with linear motions:
-/// pos_i(t) = p_i + t * v_i.
+/// `pos_i(t)` = `p_i` + t * `v_i`.
 ///
 /// Upstream `compute_determinant` on coordinate polynomials.
-pub fn determinant_poly_f64(
+pub(crate) fn determinant_poly_f64(
     p0: [f64; 2],
     v0: [f64; 2],
     p1: [f64; 2],
@@ -217,9 +222,13 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "Translation must preserve every coefficient exactly"
+    )]
     fn translated_small_triangle_keeps_determinant_coefficients() {
-        let origin = [524288.0, 8388608.0];
-        let points = [[0.0, 0.0], [0.015625, 0.0], [0.0, 0.015625]];
+        let origin = [524_288.0, 8_388_608.0];
+        let points = [[0.0, 0.0], [0.015_625, 0.0], [0.0, 0.015_625]];
         let velocities = [[0.5, 0.25], [-0.25, 0.5], [0.25, -0.5]];
         let translated = points.map(|p| [p[0] + origin[0], p[1] + origin[1]]);
         let local = determinant_poly_f64(
@@ -244,7 +253,7 @@ mod tests {
     #[test]
     fn quadratic_roots_simple() {
         // t^2 - 1 = 0 → -1, 1
-        let r = solve_quadratic_f64(1.0, 0.0, -1.0, false);
+        let r = solve_quadratic_f64(1.0, 0.0, -1.0, RootFormula::Direct);
         assert_eq!(r.count, 2);
         assert!((r.x0 + 1.0).abs() < 1e-14);
         assert!((r.x1 - 1.0).abs() < 1e-14);

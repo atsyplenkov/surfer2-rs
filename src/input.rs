@@ -1,7 +1,7 @@
 //! Input models: general PSLG and polygon-with-holes façade.
 //!
-//! Upstream: `surf/src/BasicInput.*`, GraphML vertex/edge loading in `BGLGraph.*`.
-//! Additive edge weights from GraphML are intentionally omitted (upstream never
+//! Upstream: `surf/src/BasicInput.*`, `GraphML` vertex/edge loading in `BGLGraph.*`.
+//! Additive edge weights from `GraphML` are intentionally omitted (upstream never
 //! applies them to propagation).
 
 use crate::error::InputError;
@@ -10,11 +10,14 @@ use crate::geometry::{require_finite_point, segments_properly_intersect, Point2}
 /// Undirected input constraint with multiplicative positive weight.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputEdge {
+    /// Endpoint indices in the graph's vertex array.
     pub vertices: [usize; 2],
+    /// Multiplicative wavefront speed.
     pub weight: f64,
 }
 
 impl InputEdge {
+    /// Creates an edge; the graph constructor validates its indices and speed.
     pub fn new(v0: usize, v1: usize, weight: f64) -> Self {
         Self {
             vertices: [v0, v1],
@@ -22,6 +25,7 @@ impl InputEdge {
         }
     }
 
+    /// Returns the endpoint indices in ascending order.
     #[inline]
     pub fn normalized_endpoints(self) -> (usize, usize) {
         let a = self.vertices[0];
@@ -42,6 +46,10 @@ pub struct Pslg {
 }
 
 impl Pslg {
+    /// Validates a graph with explicit edge speeds.
+    ///
+    /// # Errors
+    /// Rejects empty or invalid geometry, invalid indices and invalid weights.
     pub fn new(vertices: Vec<Point2>, edges: Vec<InputEdge>) -> Result<Self, InputError> {
         validate_pslg(&vertices, &edges)?;
         Ok(Self { vertices, edges })
@@ -52,6 +60,10 @@ impl Pslg {
         Self { vertices, edges }
     }
 
+    /// Builds a graph from indexed edges, defaulting omitted weights to one.
+    ///
+    /// # Errors
+    /// Rejects inconsistent array lengths or a graph that fails [`Self::new`].
     pub fn from_flat(
         xy: &[[f64; 2]],
         edge_vertices: &[[usize; 2]],
@@ -80,21 +92,25 @@ impl Pslg {
         Self::new(vertices, edges)
     }
 
+    /// Returns vertices in input order.
     #[inline]
     pub fn vertices(&self) -> &[Point2] {
         &self.vertices
     }
 
+    /// Returns constraints in input order.
     #[inline]
     pub fn edges(&self) -> &[InputEdge] {
         &self.edges
     }
 
+    /// Counts graph vertices.
     #[inline]
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
     }
 
+    /// Counts graph constraints.
     #[inline]
     pub fn edge_count(&self) -> usize {
         self.edges.len()
@@ -114,6 +130,10 @@ pub struct Polygon {
 }
 
 impl Polygon {
+    /// Validates an exterior ring and its holes and constructs their closing edges.
+    ///
+    /// # Errors
+    /// Rejects invalid rings, intersecting constraints and improperly nested holes.
     pub fn new(exterior: Vec<Point2>, holes: Vec<Vec<Point2>>) -> Result<Self, InputError> {
         let mut rings = Vec::with_capacity(1 + holes.len());
         rings.push(exterior);
@@ -123,12 +143,15 @@ impl Polygon {
 
     /// Flat coordinates with ring start offsets. `ring_offsets` must include a
     /// trailing sentinel equal to `xy.len()`, or omit it (inferred).
+    ///
+    /// # Errors
+    /// Rejects malformed offsets or invalid polygon rings.
     pub fn from_flat(xy: &[[f64; 2]], ring_offsets: &[usize]) -> Result<Self, InputError> {
         if xy.is_empty() || ring_offsets.is_empty() {
             return Err(InputError::Empty);
         }
         let mut offsets: Vec<usize> = ring_offsets.to_vec();
-        if *offsets.last().unwrap() != xy.len() {
+        if offsets.last() != Some(&xy.len()) {
             offsets.push(xy.len());
         }
         if offsets[0] != 0 {
@@ -151,32 +174,40 @@ impl Polygon {
         from_rings(rings)
     }
 
+    /// Returns the exterior vertices followed by each hole's vertices.
     #[inline]
     pub fn vertices(&self) -> &[Point2] {
         &self.vertices
     }
 
+    /// Returns ring edges including the closing edge of each ring.
     #[inline]
     pub fn edges(&self) -> &[InputEdge] {
         &self.edges
     }
 
+    /// Returns ring starts followed by the total vertex count.
     #[inline]
     pub fn ring_offsets(&self) -> &[usize] {
         &self.ring_offsets
     }
 
+    /// Counts the exterior ring and all holes.
     #[inline]
     pub fn ring_count(&self) -> usize {
         self.ring_offsets.len().saturating_sub(1)
     }
 
+    /// Counts interior rings only.
     #[inline]
     pub fn hole_count(&self) -> usize {
         self.ring_count().saturating_sub(1)
     }
 
     /// View as a PSLG (shared topology; weight 1 on every edge).
+    ///
+    /// # Errors
+    /// Conversion is infallible because the rings have already been validated.
     pub fn as_pslg(&self) -> Result<Pslg, InputError> {
         Ok(Pslg::from_validated(
             self.vertices.clone(),
@@ -251,7 +282,7 @@ fn from_rings(mut rings: Vec<Vec<Point2>>) -> Result<Polygon, InputError> {
 fn strip_closing_duplicate(ring: &mut Vec<Point2>) {
     if ring.len() >= 2 {
         let first = ring[0];
-        let last = *ring.last().unwrap();
+        let last = *ring.last().expect("ring length was checked");
         if first == last {
             ring.pop();
         }

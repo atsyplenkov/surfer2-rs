@@ -10,22 +10,35 @@ use crate::event::EdgeCollapseType;
 use crate::geometry::Point2;
 use crate::triangulation::kinetic::TriangleId;
 
-new_key_type! { pub struct EdgeId; }
+new_key_type! { #[doc = "Stable arena handle for a edge."] pub struct EdgeId; }
 
+/// A moving constraint bounding a kinetic triangle.
 #[derive(Debug, Clone)]
 pub struct WavefrontEdge {
+    /// Handles of the two moving endpoints.
     pub endpoints: [VertexId; 2],
+    /// Line that drives the edge's motion.
     pub supporting_line: SupportingLine,
+    /// Adjacent kinetic triangle, if attached.
     pub incident_triangle: Option<TriangleId>,
     /// Skeleton face owning this edge's left side (input-edge provenance).
     pub skeleton_face: u32,
+    /// Original constraint index, if inherited from the input.
     pub source_input_edge: Option<u32>,
+    /// Whether the edge was present at initialization.
     pub is_initial: bool,
+    /// Whether this edge was introduced by beveling.
     pub is_beveling: bool,
+    /// Whether this edge has left the wavefront.
     pub dead: bool,
 }
 
 impl WavefrontEdge {
+    /// Creates a wavefront edge with the given endpoints and support.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Changing the published flag type would break existing callers"
+    )]
     pub fn new(
         endpoints: [VertexId; 2],
         supporting_line: SupportingLine,
@@ -48,7 +61,7 @@ impl WavefrontEdge {
 
 /// Edge collapse classification (fast kernel).
 #[derive(Debug, Clone, Copy)]
-pub struct EdgeCollapseSpec {
+pub(crate) struct EdgeCollapseSpec {
     pub type_: EdgeCollapseType,
     pub time: f64,
 }
@@ -57,16 +70,16 @@ pub struct EdgeCollapseSpec {
 ///
 /// Uses absolute time from `pos_zero` + constant velocity, matching
 /// `WavefrontEdge.cpp` (orientation of velocities, then projected 1D quotient).
-pub fn compute_edge_collapse_f64(
+pub(crate) fn compute_edge_collapse_f64(
     p0: Point2,
     v0: Point2,
     p1: Point2,
     v1: Point2,
     now: f64,
 ) -> EdgeCollapseSpec {
+    const EPS: f64 = 0.0;
     // C++: orientation(v0, v1) of the two velocity vectors.
     let o = v0.x * v1.y - v0.y * v1.x;
-    const EPS: f64 = 0.0;
 
     if o < EPS {
         // RIGHT_TURN or COLLINEAR

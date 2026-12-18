@@ -8,11 +8,16 @@ use crate::dcel::{ArcGeometry, Skeleton};
 use crate::error::SkeletonError;
 use crate::geometry::Point2;
 
+/// One connected contour at a fixed wavefront time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OffsetPolyline {
+    /// Contour vertices in traversal order.
     pub points: Vec<Point2>,
+    /// Whether the chain returns to its starting point.
     pub closed: bool,
+    /// Face index of the seed chain.
     pub face: usize,
+    /// Wavefront time used to extract the contour.
     pub time: f64,
 }
 
@@ -24,6 +29,9 @@ struct OffsetChain {
 }
 
 /// Compute offset polylines at roof height / wavefront time `time`.
+///
+/// # Errors
+/// Returns an error for negative or nonfinite time or a face cycle that fails to close.
 pub fn offset(skeleton: &Skeleton, time: f64) -> Result<Vec<OffsetPolyline>, SkeletonError> {
     if !time.is_finite() || time < 0.0 {
         return Err(SkeletonError::Offset {
@@ -40,7 +48,7 @@ pub fn offset(skeleton: &Skeleton, time: f64) -> Result<Vec<OffsetPolyline>, Ske
         let Some(start_he) = face.halfedge else {
             continue;
         };
-        collect_face_chains(skeleton, fi, start_he.0 as usize, time, &mut pieces)?;
+        collect_face_chains(skeleton, fi, crate::index(start_he.0), time, &mut pieces)?;
     }
 
     Ok(join_by_twins(skeleton, pieces, time))
@@ -68,7 +76,7 @@ fn collect_face_chains(
         let hit = intersect_arc_at_time(&skeleton.halfedges[he_id].geometry, skeleton, he_id, time)
             .map(|p| (he_id, p));
         cycle.push(hit);
-        let next = skeleton.halfedges[he_id].next.0 as usize;
+        let next = crate::index(skeleton.halfedges[he_id].next.0);
         if next == start_he {
             break;
         }
@@ -85,7 +93,7 @@ fn collect_face_chains(
     if hits.len() >= 2 {
         let mut pts = Vec::new();
         for (_, p) in &hits {
-            if pts.last().map(|q| *q != *p).unwrap_or(true) {
+            if pts.last().map_or(true, |q| *q != *p) {
                 pts.push(*p);
             }
         }
@@ -130,7 +138,7 @@ fn join_by_twins(
         let mut end_he = pieces[i].end_he;
 
         loop {
-            let twin = skeleton.halfedges[end_he].twin.0 as usize;
+            let twin = crate::index(skeleton.halfedges[end_he].twin.0);
             if let Some(&j) = start_of.get(&twin) {
                 if !used[j] {
                     used[j] = true;
@@ -150,7 +158,7 @@ fn join_by_twins(
             break;
         }
         loop {
-            let twin = skeleton.halfedges[start_he].twin.0 as usize;
+            let twin = crate::index(skeleton.halfedges[start_he].twin.0);
             if let Some(&j) = end_of.get(&twin) {
                 if !used[j] {
                     used[j] = true;
@@ -179,7 +187,7 @@ fn join_by_twins(
             break;
         }
 
-        let closed = skeleton.halfedges[end_he].twin.0 as usize == start_he && pts.len() >= 3;
+        let closed = crate::index(skeleton.halfedges[end_he].twin.0) == start_he && pts.len() >= 3;
         if closed && pts.first() != pts.last() {
             pts.push(pts[0]);
         }
@@ -196,6 +204,10 @@ fn join_by_twins(
     out
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "Only equal endpoint times define a level arc"
+)]
 fn intersect_arc_at_time(
     geom: &ArcGeometry,
     skeleton: &Skeleton,
@@ -203,8 +215,9 @@ fn intersect_arc_at_time(
     time: f64,
 ) -> Option<Point2> {
     let he = &skeleton.halfedges[he_id];
-    let origin = &skeleton.nodes[he.origin.0 as usize];
-    let dest_node = &skeleton.nodes[skeleton.halfedges[he.twin.0 as usize].origin.0 as usize];
+    let origin = &skeleton.nodes[crate::index(he.origin.0)];
+    let dest_node =
+        &skeleton.nodes[crate::index(skeleton.halfedges[crate::index(he.twin.0)].origin.0)];
 
     match geom {
         ArcGeometry::Input(seg) => {

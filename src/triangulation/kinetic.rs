@@ -13,7 +13,7 @@ use crate::geometry::{scene_extent, Point2};
 use crate::wavefront::edge::{EdgeId, WavefrontEdge};
 use crate::wavefront::vertex::{VertexId, WavefrontVertex};
 
-new_key_type! { pub struct TriangleId; }
+new_key_type! { #[doc = "Stable arena handle for a triangle."] pub struct TriangleId; }
 
 /// Face id stored on an arc when that side is not a skeleton face.
 pub const UNBOUNDED_FACE: u32 = u32::MAX;
@@ -36,30 +36,50 @@ fn faces_from_incident(
 /// Side index 0..3.
 pub type Side = usize;
 
+pub(crate) fn event_side(side: Side) -> i8 {
+    i8::try_from(side).expect("triangle sides are numbered 0 through 2")
+}
+
+/// Returns the next clockwise triangle index.
 #[inline]
 pub fn cw(i: Side) -> Side {
     (i + 2) % 3
 }
+/// Returns the next counterclockwise triangle index.
 #[inline]
 pub fn ccw(i: Side) -> Side {
     (i + 1) % 3
 }
 
+/// A moving triangle with a cached collapse prediction.
 #[derive(Debug, Clone)]
 pub struct KineticTriangle {
+    /// Corner handles in local order.
     pub vertices: [Option<VertexId>; 3],
+    /// Adjacent triangles across the sides opposite each corner.
     pub neighbors: [Option<TriangleId>; 3],
+    /// Wavefront edges on constrained sides.
     pub wavefronts: [Option<EdgeId>; 3],
+    /// Region to which the triangle belongs.
     pub component: i32,
+    /// Whether removal is complete.
     pub is_dead: bool,
+    /// Whether removal is in progress.
     pub is_dying: bool,
+    /// Whether the triangle touches the vertex at infinity.
     pub is_unbounded: bool,
+    /// Prediction valid until the next local topology change.
     pub collapse_cache: Option<CollapseSpec>,
     /// Dense index into event queue maps (stable for life of triangle entry).
     pub tidx: u32,
 }
 
 impl KineticTriangle {
+    pub(crate) fn vertex(&self, corner: Side) -> VertexId {
+        self.vertices[corner].expect("live triangle has all three corners")
+    }
+
+    /// Creates an unconnected triangle with a stable queue index.
     pub fn new(component: i32, tidx: u32) -> Self {
         Self {
             vertices: [None, None, None],
@@ -74,26 +94,33 @@ impl KineticTriangle {
         }
     }
 
+    /// Discards the cached event prediction.
     pub fn invalidate_collapse(&mut self) {
         self.collapse_cache = None;
     }
 
+    /// Marks the triangle for removal.
     pub fn set_dying(&mut self) {
         self.is_dying = true;
         self.invalidate_collapse();
     }
 
+    /// Completes removal from the live mesh.
     pub fn set_dead(&mut self) {
         self.is_dead = true;
         self.is_dying = false;
         self.invalidate_collapse();
     }
 
+    /// Whether the triangle still participates in propagation.
     pub fn live(&self) -> bool {
         !self.is_dead && !self.is_dying
     }
 
     /// Exactly one of neighbor\[i\] or wavefront\[i\] for each side (when live).
+    ///
+    /// # Errors
+    /// Reports a live side with both or neither kind of adjacency.
     pub fn check_side_xor(&self) -> Result<(), PropagationError> {
         for i in 0..3 {
             let n = self.neighbors[i].is_some();
@@ -113,6 +140,10 @@ impl KineticTriangle {
 
 /// One endpoint of a skeleton arc, named by a kinetic vertex end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum ArcEnd {
     /// Birth of a kinetic vertex.
     Start(VertexId),
@@ -120,26 +151,42 @@ pub enum ArcEnd {
     Stop(VertexId),
     /// Landing on a still-live vertex's traced trajectory at `time_bits`
     /// (`f64::to_bits`). DCEL splits that vertex's ridge through this node.
-    TraceAt { vertex: VertexId, time_bits: u64 },
+    TraceAt {
+        /// Trajectory receiving the junction.
+        vertex: VertexId,
+        /// Bit pattern of the landing time.
+        time_bits: u64,
+    },
 }
 
 /// Authoritative arc emitted when a wavefront vertex stops, or an
 /// output-only spoke between two existing vertex ends.
 #[derive(Debug, Clone)]
 pub struct ArcRecord {
+    /// Position at the start of the trace.
     pub start: Point2,
+    /// Terminal position, absent for a ray.
     pub end: Option<Point2>, // None → ray
+    /// Time at which the trace begins.
     pub start_time: f64,
+    /// Terminal time for a bounded trace.
     pub end_time: Option<f64>,
+    /// Face on the left of the directed trace.
     pub left_face: u32,
+    /// Face on the right of the directed trace.
     pub right_face: u32,
+    /// Region in which the trace was recorded.
     pub component: i32,
+    /// Whether the arc represents an original constraint.
     pub from_input_edge: bool,
+    /// Topological identity of the starting junction.
     pub start_end: ArcEnd,
+    /// Topological identity of the terminal junction, if bounded.
     pub end_end: Option<ArcEnd>,
 }
 
 impl ArcRecord {
+    /// Records the trajectory of a moving vertex.
     pub fn traced(
         vertex: VertexId,
         start: Point2,
@@ -164,7 +211,7 @@ impl ArcRecord {
         }
     }
 
-    /// Kinetic vertex that traced this ridge piece (including TraceAt splits).
+    /// Kinetic vertex that traced this ridge piece (including `TraceAt` splits).
     pub fn traced_vertex(&self) -> Option<VertexId> {
         let v = match self.start_end {
             ArcEnd::Start(v) | ArcEnd::TraceAt { vertex: v, .. } => v,
@@ -187,20 +234,30 @@ impl ArcRecord {
     }
 }
 
+/// Moving mesh, its refinement queue and accumulated skeleton geometry.
 #[derive(Debug, Default)]
 pub struct KineticTriangulation {
+    /// Triangle arena keyed by stable handles.
     pub triangles: SlotMap<TriangleId, KineticTriangle>,
+    /// Moving vertices, including stopped trajectories.
     pub vertices: SlotMap<VertexId, WavefrontVertex>,
+    /// Wavefront constraints and their supporting lines.
     pub edges: SlotMap<EdgeId, WavefrontEdge>,
-    /// Dense tidx → TriangleId
+    /// Dense tidx → `TriangleId`
     pub tidx_map: Vec<Option<TriangleId>>,
+    /// Dense queue index for the next allocation.
     pub next_tidx: u32,
+    /// Shared vertex at infinity for exterior triangles.
     pub infinite_vertex: Option<VertexId>,
+    /// Recorded traces for skeleton assembly.
     pub arcs: Vec<ArcRecord>,
+    /// Face metadata indexed by the face IDs in the traces.
     pub faces: Vec<SkeletonFaceMeta>,
+    /// Selected component, or `-1` for sequential and `-2` for simultaneous propagation.
     pub restrict_component: i32, // -1 seq, -2 sim, >=0 index
     /// C++ `check_refinement` / `tidx_in_check_refinement`.
     pub check_refinement: VecDeque<TriangleId>,
+    /// Refinement queue membership by dense triangle index.
     pub tidx_in_check_refinement: Vec<bool>,
     /// Immutable after wavefront edges are created. Weights never change.
     pub has_nonunit_weight: bool,
@@ -209,43 +266,62 @@ pub struct KineticTriangulation {
     pub(crate) seal_candidates: Vec<VertexId>,
 }
 
+/// Origin of a face recorded during propagation.
 #[derive(Debug, Clone)]
 pub struct SkeletonFaceMeta {
+    /// Original edge index when the face comes from an input constraint.
     pub source_input_edge: Option<u32>,
+    /// Whether the face was introduced by beveling.
     pub is_beveling: bool,
+    /// Region containing the face.
     pub component: i32,
 }
 
 impl KineticTriangulation {
+    pub(crate) fn domain(&self) -> crate::wavefront::supporting_line::Domain {
+        use crate::wavefront::supporting_line::Domain;
+        if self.infinite_vertex.is_none() {
+            Domain::Bounded
+        } else {
+            Domain::Unbounded
+        }
+    }
+
     pub(crate) fn bounded_unit_speed(&self) -> bool {
         self.infinite_vertex.is_none() && !self.has_nonunit_weight
     }
 
+    /// Creates an empty kinetic mesh.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Allocates an unconnected triangle and assigns its queue index.
     pub fn alloc_triangle(&mut self, component: i32) -> TriangleId {
         let tidx = self.next_tidx;
         self.next_tidx += 1;
         let id = self.triangles.insert(KineticTriangle::new(component, tidx));
-        if self.tidx_map.len() <= tidx as usize {
-            self.tidx_map.resize(tidx as usize + 1, None);
+        if self.tidx_map.len() <= crate::index(tidx) {
+            self.tidx_map.resize(crate::index(tidx) + 1, None);
         }
-        if self.tidx_in_check_refinement.len() <= tidx as usize {
+        if self.tidx_in_check_refinement.len() <= crate::index(tidx) {
             self.tidx_in_check_refinement
-                .resize(tidx as usize + 1, false);
+                .resize(crate::index(tidx) + 1, false);
         }
-        self.tidx_map[tidx as usize] = Some(id);
+        self.tidx_map[crate::index(tidx)] = Some(id);
         id
     }
 
     /// C++ `put_on_check_refinement`. No-op if already queued.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Changing the published flag type would break existing callers"
+    )]
     pub fn put_on_check_refinement(&mut self, tid: TriangleId, front: bool) {
         let Some(t) = self.triangles.get(tid) else {
             return;
         };
-        let i = t.tidx as usize;
+        let i = crate::index(t.tidx);
         if self.tidx_in_check_refinement.len() <= i {
             self.tidx_in_check_refinement.resize(i + 1, false);
         }
@@ -264,7 +340,7 @@ impl KineticTriangulation {
     pub fn check_refinement_pop(&mut self) -> Option<TriangleId> {
         let tid = self.check_refinement.pop_front()?;
         if let Some(t) = self.triangles.get(tid) {
-            let i = t.tidx as usize;
+            let i = crate::index(t.tidx);
             if i < self.tidx_in_check_refinement.len() {
                 self.tidx_in_check_refinement[i] = false;
             }
@@ -272,10 +348,12 @@ impl KineticTriangulation {
         Some(tid)
     }
 
+    /// Looks up a triangle by its dense queue index.
     pub fn triangle_by_tidx(&self, tidx: u32) -> Option<TriangleId> {
-        self.tidx_map.get(tidx as usize).copied().flatten()
+        self.tidx_map.get(crate::index(tidx)).copied().flatten()
     }
 
+    /// Connects a triangle side to its neighbor.
     pub fn set_neighbor(
         &mut self,
         a: TriangleId,
@@ -303,6 +381,7 @@ impl KineticTriangulation {
         (0..3).find(|&s| n.neighbors[s] == Some(of))
     }
 
+    /// Attaches a wavefront constraint to a triangle side.
     pub fn set_wavefront(&mut self, t: TriangleId, side: Side, e: EdgeId) {
         if let Some(tr) = self.triangles.get_mut(t) {
             tr.wavefronts[side] = Some(e);
@@ -314,11 +393,12 @@ impl KineticTriangulation {
         }
     }
 
+    /// Assigns a moving vertex to a local corner.
     pub fn set_vertex(&mut self, t: TriangleId, i: Side, v: VertexId) {
         // C++ KineticTriangle::set_vertex: constrained sides incident to i
         // keep wavefront endpoints [0]=ccw(side), [1]=cw(side).
         let inf = self.infinite_vertex;
-        let (cw_e, ccw_e) = {
+        let (clockwise_edge, counterclockwise_edge) = {
             let Some(tr) = self.triangles.get_mut(t) else {
                 return;
             };
@@ -327,12 +407,12 @@ impl KineticTriangulation {
             tr.invalidate_collapse();
             (tr.wavefronts[cw(i)], tr.wavefronts[ccw(i)])
         };
-        if let Some(eid) = cw_e {
+        if let Some(eid) = clockwise_edge {
             if let Some(e) = self.edges.get_mut(eid) {
                 e.endpoints[0] = v;
             }
         }
-        if let Some(eid) = ccw_e {
+        if let Some(eid) = counterclockwise_edge {
             if let Some(e) = self.edges.get_mut(eid) {
                 e.endpoints[1] = v;
             }
@@ -369,6 +449,10 @@ impl KineticTriangulation {
         0
     }
 
+    /// Stops a vertex at an explicit position and records its trace.
+    ///
+    /// # Errors
+    /// Reports a missing vertex handle.
     pub fn stop_vertex_at(
         &mut self,
         v: VertexId,
@@ -448,8 +532,11 @@ impl KineticTriangulation {
     ///
     /// `left_face` / `right_face` are the two bounded faces adjacent to the
     /// spoke (typically the child's two incident wavefront faces). Using
-    /// `UNBOUNDED_FACE` for the right side leaves a TraceAt landing that
+    /// `UNBOUNDED_FACE` for the right side leaves a `TraceAt` landing that
     /// cannot join reciprocal bounded cycles.
+    ///
+    /// # Errors
+    /// Reports a missing endpoint vertex.
     pub fn emit_spoke(
         &mut self,
         from: VertexId,
@@ -503,6 +590,10 @@ impl KineticTriangulation {
         Ok(())
     }
 
+    /// Stops a moving vertex at its predicted position at time `t`.
+    ///
+    /// # Errors
+    /// Propagates errors from [`Self::stop_vertex_at`] when recording the trace.
     pub fn stop_vertex(&mut self, v: VertexId, t: f64) -> Result<(), PropagationError> {
         if self.infinite_vertex == Some(v) {
             return Ok(());
@@ -515,6 +606,9 @@ impl KineticTriangulation {
     }
 
     /// Validate live triangles' local topology.
+    ///
+    /// # Errors
+    /// Reports inconsistent side assignments or neighbor links.
     pub fn check_invariants(&self, _time: f64) -> Result<(), PropagationError> {
         for (_, t) in &self.triangles {
             if !t.live() {

@@ -12,32 +12,57 @@ use std::cmp::Ordering;
 /// Upstream `EdgeCollapseType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i16)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum EdgeCollapseType {
+    /// No collapse has been computed.
     Undefined = 1,
+    /// The edge collapsed before the current time.
     Past,
+    /// The edge has a scheduled collapse.
     Future,
+    /// The endpoints coincide throughout their motion.
     Always,
+    /// The endpoints never meet.
     Never,
 }
 
 /// Upstream `CollapseType` — source order is priority order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(i16)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum CollapseType {
+    /// No event has been computed.
     Undefined = 1,
+    /// Opposing edges cause instantaneous motion.
     FaceHasInfinitelyFastVertexOpposing = 2,
+    /// All three triangle vertices meet.
     TriangleCollapse = 3,
+    /// A constrained side shrinks to a point.
     ConstraintCollapse = 4,
+    /// An internal triangulation edge collapses.
     SpokeCollapse = 5,
+    /// Refinement must distinguish a split from a flip.
     SplitOrFlipRefine = 6,
+    /// Unequal weights cause instantaneous motion.
     FaceHasInfinitelyFastVertexWeighted = 7,
+    /// A vertex crosses an internal edge.
     VertexMovesOverSpoke = 8,
+    /// The counterclockwise vertex leaves the convex hull.
     CcwVertexLeavesCh = 9,
+    /// The candidate event is invalid.
     InvalidEvent = 10,
+    /// The triangle has no scheduled event.
     Never = 11,
 }
 
 impl CollapseType {
+    /// Event kinds included in propagation statistics, in priority order.
     pub const ALL_COUNTED: [CollapseType; 9] = [
         CollapseType::FaceHasInfinitelyFastVertexOpposing,
         CollapseType::TriangleCollapse,
@@ -50,6 +75,7 @@ impl CollapseType {
         CollapseType::InvalidEvent,
     ];
 
+    /// Whether this event identifies a particular triangle side.
     #[inline]
     pub fn requires_relevant_edge(self) -> bool {
         matches!(
@@ -63,6 +89,7 @@ impl CollapseType {
         )
     }
 
+    /// Whether the queue needs an additional tie breaker.
     #[inline]
     pub fn requires_secondary_key(self) -> bool {
         matches!(
@@ -72,29 +99,27 @@ impl CollapseType {
     }
 }
 
-impl PartialOrd for CollapseType {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for CollapseType {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (*self as i16).cmp(&(*other as i16))
-    }
-}
-
 /// Fast-kernel collapse key (f64 time). Robust mode uses a parallel exact key.
 #[derive(Debug, Clone, Copy)]
 pub struct CollapseSpec {
+    /// Component used for event ordering.
     pub component: i32,
+    /// Kind of scheduled event.
     pub type_: CollapseType,
+    /// Wavefront time of the event.
     pub time: f64,
+    /// Local triangle side, or `-1` when no side applies.
     pub relevant_edge: i8,
+    /// Tie breaker for simultaneous events of the same kind.
     pub secondary_key: f64,
 }
 
 impl CollapseSpec {
+    pub(crate) fn side(self) -> usize {
+        usize::try_from(self.relevant_edge).unwrap_or(usize::MAX)
+    }
+
+    /// Marks a triangle as having no scheduled collapse.
     pub fn never(component: i32) -> Self {
         Self {
             component,
@@ -105,8 +130,9 @@ impl CollapseSpec {
         }
     }
 
+    /// Schedules an event without a side or secondary key.
     pub fn new(component: i32, type_: CollapseType, time: f64) -> Self {
-        debug_assert!(!type_.requires_relevant_edge());
+        debug_assert!(!type_.requires_relevant_edge(), "{type_:?} requires a side");
         Self {
             component,
             type_,
@@ -116,10 +142,17 @@ impl CollapseSpec {
         }
     }
 
+    /// Schedules an event on a particular triangle side.
     pub fn with_edge(component: i32, type_: CollapseType, time: f64, edge: i8) -> Self {
-        debug_assert!(type_.requires_relevant_edge());
-        debug_assert!(!type_.requires_secondary_key());
-        debug_assert!((0..3).contains(&edge));
+        debug_assert!(
+            type_.requires_relevant_edge(),
+            "unexpected side for {type_:?}"
+        );
+        debug_assert!(
+            !type_.requires_secondary_key(),
+            "missing tie breaker for {type_:?}"
+        );
+        debug_assert!((0..3).contains(&edge), "invalid side {edge}");
         Self {
             component,
             type_,
@@ -129,6 +162,7 @@ impl CollapseSpec {
         }
     }
 
+    /// Schedules a side event with an explicit tie breaker.
     pub fn with_edge_secondary(
         component: i32,
         type_: CollapseType,
@@ -136,9 +170,15 @@ impl CollapseSpec {
         edge: i8,
         secondary_key: f64,
     ) -> Self {
-        debug_assert!(type_.requires_relevant_edge());
-        debug_assert!(type_.requires_secondary_key());
-        debug_assert!((0..3).contains(&edge));
+        debug_assert!(
+            type_.requires_relevant_edge(),
+            "unexpected side for {type_:?}"
+        );
+        debug_assert!(
+            type_.requires_secondary_key(),
+            "unexpected tie breaker for {type_:?}"
+        );
+        debug_assert!((0..3).contains(&edge), "invalid side {edge}");
         Self {
             component,
             type_,
@@ -148,10 +188,16 @@ impl CollapseSpec {
         }
     }
 
-    /// Upstream compare: component ↑, time ↑, type ↑, secondary_key ↓.
+    /// Upstream compare: component ↑, time ↑, type ↑, `secondary_key` ↓.
     pub fn cmp_priority(&self, other: &Self) -> Ordering {
-        debug_assert!(self.type_ != CollapseType::Undefined);
-        debug_assert!(other.type_ != CollapseType::Undefined);
+        debug_assert!(
+            self.type_ != CollapseType::Undefined,
+            "undefined left event: {self:?}"
+        );
+        debug_assert!(
+            other.type_ != CollapseType::Undefined,
+            "undefined right event: {other:?}"
+        );
 
         if self.type_ == CollapseType::Never {
             return if other.type_ == CollapseType::Never {

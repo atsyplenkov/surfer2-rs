@@ -8,6 +8,12 @@ use crate::geometry::Point2;
 /// Below this sine the supporting-line solve amplifies errors by at least 1e4.
 pub(super) const LINE_SIN_DEGENERATE: f64 = 1e-4;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Domain {
+    Bounded,
+    Unbounded,
+}
+
 /// Line through two input points with multiplicative weight speed.
 ///
 /// Normal points left of directed edge (u → v) and has length `weight`
@@ -18,6 +24,7 @@ pub struct SupportingLine {
     pub point: Point2,
     /// Direction u → v (not necessarily unit).
     pub direction: Point2,
+    /// Normal speed of the moving line.
     pub weight: f64,
     /// Unit normal (left of direction).
     pub normal_unit: Point2,
@@ -26,6 +33,7 @@ pub struct SupportingLine {
 }
 
 impl SupportingLine {
+    /// Constructs a moving line from an anchor and a nonzero direction.
     pub fn from_point_dir(point: Point2, direction: Point2, weight: f64) -> Option<Self> {
         let len = direction.x.hypot(direction.y);
         if !(len > 0.0 && weight.is_finite() && weight > 0.0) {
@@ -42,6 +50,7 @@ impl SupportingLine {
         })
     }
 
+    /// Uses the directed segment as the initial line, rejecting coincident endpoints.
     pub fn from_segment(u: Point2, v: Point2, weight: f64) -> Option<Self> {
         Self::from_point_dir(u, Point2::new(v.x - u.x, v.y - u.y), weight)
     }
@@ -64,7 +73,7 @@ impl SupportingLine {
 }
 
 /// Intersect two lines given as point+direction. Returns None if parallel.
-pub fn intersect_lines(p0: Point2, d0: Point2, p1: Point2, d1: Point2) -> Option<Point2> {
+pub(crate) fn intersect_lines(p0: Point2, d0: Point2, p1: Point2, d1: Point2) -> Option<Point2> {
     // p0 + s d0 = p1 + u d1
     // s d0x - u d1x = p1x - p0x
     // s d0y - u d1y = p1y - p0y
@@ -78,18 +87,18 @@ pub fn intersect_lines(p0: Point2, d0: Point2, p1: Point2, d1: Point2) -> Option
     Some(Point2::new(p0.x + s * d0.x, p0.y + s * d0.y))
 }
 
-/// C++ `compute_velocity` + `make_vertex` pos_zero.
+/// C++ `compute_velocity` + `make_vertex` `pos_zero`.
 ///
 /// Intersecting lines: t=0 intersection and constant velocity.
 /// Parallel same-direction: common normal; `pos_zero = pos - time * normal`.
-pub fn wavefront_vertex_motion(
+pub(crate) fn wavefront_vertex_motion(
     a: SupportingLine,
     b: SupportingLine,
     pos: Point2,
     time: f64,
-    bounded: bool,
+    domain: Domain,
 ) -> (Point2, Point2) {
-    if let Some((p0, vel)) = intersection_velocity(a, b, bounded) {
+    if let Some((p0, vel)) = intersection_velocity(a, b, domain) {
         return (p0, vel);
     }
     // orientation(a.dir, perp_cw(b.dir)) < 0 ⇔ a·b > 0 ⇔ same direction
@@ -105,21 +114,25 @@ pub fn wavefront_vertex_motion(
 /// Differentiate the two moving-line equations instead of subtracting
 /// world-space intersections. Keep upstream's offset-one evaluation for
 /// well-conditioned weighted and unbounded sectors (including bevels).
-pub fn intersection_velocity(
+pub(crate) fn intersection_velocity(
     a: SupportingLine,
     b: SupportingLine,
-    bounded: bool,
+    domain: Domain,
 ) -> Option<(Point2, Point2)> {
     let p0 = intersect_lines(a.point, a.direction, b.point, b.direction)?;
     let (u, v) = (a.normal_unit, b.normal_unit);
     let near_parallel = (u.x * v.y - u.y * v.x).abs() < LINE_SIN_DEGENERATE;
     let dot = u.x * v.x + u.y * v.y;
+    #[expect(
+        clippy::float_cmp,
+        reason = "Equal-speed and unit-speed formulas require exact input weights"
+    )]
     let vel = if near_parallel && dot > 0.0 && a.weight == b.weight {
         // The sum of normals has dot product 1 + cos(theta) with
         // each normal. This avoids a small divisor for like directions.
-        let k = a.weight / (1.0 + dot);
-        Point2::new((u.x + v.x) * k, (u.y + v.y) * k)
-    } else if near_parallel || (bounded && a.weight == 1.0 && b.weight == 1.0) {
+        let scale = a.weight / (1.0 + dot);
+        Point2::new((u.x + v.x) * scale, (u.y + v.y) * scale)
+    } else if near_parallel || (domain == Domain::Bounded && a.weight == 1.0 && b.weight == 1.0) {
         intersect_lines(a.normal, a.direction, b.normal, b.direction)?
     } else {
         let p1 = intersect_lines(a.point_at(1.0), a.direction, b.point_at(1.0), b.direction)?;
@@ -151,7 +164,7 @@ mod tests {
         let b = SupportingLine::from_segment(Point2::new(0.0, 2.0), Point2::new(1.0, 2.0), 1.0)
             .unwrap();
         let pos = Point2::new(0.5, 1.0);
-        let (p0, vel) = wavefront_vertex_motion(a, b, pos, 1.0, true);
+        let (p0, vel) = wavefront_vertex_motion(a, b, pos, 1.0, Domain::Bounded);
         assert!((vel.x).abs() < 1e-12);
         assert!((vel.y - 1.0).abs() < 1e-12);
         assert!((p0.y - 0.0).abs() < 1e-12);
@@ -163,7 +176,7 @@ mod tests {
             .unwrap();
         let b = SupportingLine::from_segment(Point2::new(0.0, 0.0), Point2::new(0.0, 1.0), 1.0)
             .unwrap();
-        let (p, v) = intersection_velocity(a, b, true).unwrap();
+        let (p, v) = intersection_velocity(a, b, Domain::Bounded).unwrap();
         assert!((p.x).abs() < 1e-12 && (p.y).abs() < 1e-12);
         // Both normals: a→(0,1), b→(-1,0); intersection moves NW
         assert!(v.x < 0.0 && v.y > 0.0);

@@ -2,7 +2,7 @@
 //!
 //! C++ fires a second same-time event that stops the leftover constraint
 //! endpoint. The override applies only to the two-constraint leftover;
-//! three-constraint leftovers TriangleCollapse later, and one-constraint
+//! three-constraint leftovers `TriangleCollapse` later, and one-constraint
 //! input is not this policy.
 
 use crate::event::CollapseType;
@@ -10,7 +10,7 @@ use crate::wavefront::supporting_line::{SupportingLine, LINE_SIN_DEGENERATE};
 
 /// How a just-born split successor moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SuccessorMotion {
+pub(crate) enum SuccessorMotion {
     /// Well-conditioned intersection, including exact same-direction parallels
     /// that share a common normal.
     Finite,
@@ -23,7 +23,7 @@ pub enum SuccessorMotion {
 
 /// Scheduling / residual decision for a leftover face after a split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeftoverSchedule {
+pub(crate) enum LeftoverSchedule {
     LeaveNatural,
     CollapseNow,
     /// Two-constraint degenerate: compute the natural collapse, then decide.
@@ -38,7 +38,7 @@ pub enum LeftoverSchedule {
 /// A finite (even huge) intersection of a poorly-conditioned pair is
 /// `Degenerate`. Only exact parallels use the same-direction `Finite`
 /// or opposing `NonIntersecting` rule.
-pub fn classify_successor_motion(a: SupportingLine, b: SupportingLine) -> SuccessorMotion {
+pub(crate) fn classify_successor_motion(a: SupportingLine, b: SupportingLine) -> SuccessorMotion {
     let la = a.direction.x.hypot(a.direction.y);
     let lb = b.direction.x.hypot(b.direction.y);
     if !(la > 0.0 && lb > 0.0) {
@@ -63,7 +63,10 @@ pub fn classify_successor_motion(a: SupportingLine, b: SupportingLine) -> Succes
 }
 
 /// Complete first-stage decision: no collapse, collapse now, or compute natural.
-pub fn leftover_schedule(constraint_count: usize, motion: SuccessorMotion) -> LeftoverSchedule {
+pub(crate) fn leftover_schedule(
+    constraint_count: usize,
+    motion: SuccessorMotion,
+) -> LeftoverSchedule {
     match constraint_count {
         // 3-const stays natural (CollapseNow ate the far endpoint's
         // outgoing ridge). `schedule_leftover_collapse` still emits a
@@ -79,7 +82,7 @@ pub fn leftover_schedule(constraint_count: usize, motion: SuccessorMotion) -> Le
 }
 
 /// Resolve [`LeftoverSchedule::ComputeNatural`] against the natural collapse type.
-pub fn leftover_resolve(
+pub(crate) fn leftover_resolve(
     constraint_count: usize,
     motion: SuccessorMotion,
     natural: CollapseType,
@@ -97,7 +100,7 @@ pub fn leftover_resolve(
 mod tests {
     use super::*;
     use crate::geometry::Point2;
-    use crate::wavefront::supporting_line::intersection_velocity;
+    use crate::wavefront::supporting_line::{intersection_velocity, Domain};
 
     fn line(u: [f64; 2], v: [f64; 2], weight: f64) -> SupportingLine {
         SupportingLine::from_segment(Point2::from_array(u), Point2::from_array(v), weight).unwrap()
@@ -169,7 +172,7 @@ mod tests {
                 SuccessorMotion::Degenerate,
                 "finite intersection weight={w}"
             );
-            let (_, velocity) = intersection_velocity(a, b, true).unwrap();
+            let (_, velocity) = intersection_velocity(a, b, Domain::Bounded).unwrap();
             assert!((velocity.x / w + 2e7).abs() < 1.0);
         }
     }

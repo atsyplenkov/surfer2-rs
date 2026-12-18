@@ -9,8 +9,8 @@ use crate::triangulation::kinetic::{KineticTriangulation, TriangleId};
 
 /// Incomplete weighted leftover / flip / CH refine still loops or drops
 /// oracle counts. Isolate that policy here instead of a per-event edge scan.
-pub fn drain_refinement_after(spec: CollapseType, has_nonunit_weight: bool) -> bool {
-    !has_nonunit_weight
+fn drain_refinement_after(spec: CollapseType, kt: &KineticTriangulation) -> bool {
+    !kt.has_nonunit_weight
         && matches!(
             spec,
             CollapseType::TriangleCollapse
@@ -20,13 +20,13 @@ pub fn drain_refinement_after(spec: CollapseType, has_nonunit_weight: bool) -> b
         )
 }
 
-pub fn apply_event_refinement(
+pub(crate) fn apply_event_refinement(
     kt: &mut KineticTriangulation,
     queue: Option<&mut EventQueue>,
     spec: CollapseType,
     time: f64,
 ) -> Result<(), SkeletonError> {
-    if drain_refinement_after(spec, kt.has_nonunit_weight) {
+    if drain_refinement_after(spec, kt) {
         process_check_refinement_queue(kt, queue, time)
     } else {
         while kt.check_refinement_pop().is_some() {}
@@ -34,15 +34,21 @@ pub fn apply_event_refinement(
     }
 }
 
-pub fn mark_modified(
+#[derive(Clone, Copy)]
+pub(crate) enum QueueEnd {
+    Front,
+    Back,
+}
+
+pub(crate) fn mark_modified(
     kt: &mut KineticTriangulation,
     mut queue: Option<&mut EventQueue>,
     tid: TriangleId,
-    front: bool,
+    end: QueueEnd,
 ) -> Result<(), SkeletonError> {
     use crate::triangulation::kinetic::ccw;
 
-    kt.put_on_check_refinement(tid, front);
+    kt.put_on_check_refinement(tid, matches!(end, QueueEnd::Front));
     let Some(t) = kt.triangles.get(tid) else {
         return Ok(());
     };
@@ -76,7 +82,7 @@ pub fn mark_modified(
 }
 
 /// C++ `do_flip`: raw flip, then `modified(t, true)` and `modified(n)`.
-pub fn do_flip(
+pub(crate) fn do_flip(
     kt: &mut KineticTriangulation,
     mut queue: Option<&mut EventQueue>,
     tid: TriangleId,
@@ -88,13 +94,13 @@ pub fn do_flip(
         }
     })?;
     raw_flip(kt, tid, side, ntid)?;
-    mark_modified(kt, queue.as_deref_mut(), tid, true)?;
-    mark_modified(kt, queue, ntid, false)?;
+    mark_modified(kt, queue.as_deref_mut(), tid, QueueEnd::Front)?;
+    mark_modified(kt, queue, ntid, QueueEnd::Back)?;
     Ok(())
 }
 
 /// C++ `refine_triangulation`: at most one flip for a 1-reflex unconstrained corner.
-pub fn refine_triangulation(
+pub(crate) fn refine_triangulation(
     kt: &mut KineticTriangulation,
     mut queue: Option<&mut EventQueue>,
     tid: TriangleId,
@@ -127,7 +133,10 @@ pub fn refine_triangulation(
     if n_reflex != 1 {
         return Ok(());
     }
-    let ri = reflex.iter().position(|&x| x).unwrap();
+    let ri = reflex
+        .iter()
+        .position(|&x| x)
+        .expect("exactly one reflex corner");
     if t.wavefronts[ri].is_some() {
         return Ok(());
     }
@@ -163,19 +172,17 @@ pub fn refine_triangulation(
     let ok = kt
         .triangles
         .get(tid)
-        .map(|t| t.check_side_xor().is_ok())
-        .unwrap_or(false)
+        .is_some_and(|t| t.check_side_xor().is_ok())
         && kt
             .triangles
             .get(nid)
-            .map(|t| t.check_side_xor().is_ok())
-            .unwrap_or(false);
+            .is_some_and(|t| t.check_side_xor().is_ok());
     if !ok {
         let _ = raw_flip(kt, tid, ri, nid);
         return Ok(());
     }
-    mark_modified(kt, queue.as_deref_mut(), tid, true)?;
-    mark_modified(kt, queue, nid, false)?;
+    mark_modified(kt, queue.as_deref_mut(), tid, QueueEnd::Front)?;
+    mark_modified(kt, queue, nid, QueueEnd::Back)?;
     Ok(())
 }
 
@@ -208,40 +215,36 @@ fn adjacent_wavefront_is_reflex_or_straight(
     };
     if let Some(e) = vv.incident_edges[1] {
         if kt.edges.get(e).is_some_and(|ed| ed.endpoints[1] == va)
-            && kt
-                .vertices
-                .get(va)
-                .is_some_and(|x| x.is_reflex_or_straight())
+            && kt.vertices.get(va).is_some_and(
+                super::super::wavefront::vertex::WavefrontVertex::is_reflex_or_straight,
+            )
         {
             return true;
         }
     }
     if let Some(e) = vv.incident_edges[0] {
         if kt.edges.get(e).is_some_and(|ed| ed.endpoints[0] == vb)
-            && kt
-                .vertices
-                .get(vb)
-                .is_some_and(|x| x.is_reflex_or_straight())
+            && kt.vertices.get(vb).is_some_and(
+                super::super::wavefront::vertex::WavefrontVertex::is_reflex_or_straight,
+            )
         {
             return true;
         }
     }
     if let Some(e) = oo.incident_edges[0] {
         if kt.edges.get(e).is_some_and(|ed| ed.endpoints[0] == va)
-            && kt
-                .vertices
-                .get(va)
-                .is_some_and(|x| x.is_reflex_or_straight())
+            && kt.vertices.get(va).is_some_and(
+                super::super::wavefront::vertex::WavefrontVertex::is_reflex_or_straight,
+            )
         {
             return true;
         }
     }
     if let Some(e) = oo.incident_edges[1] {
         if kt.edges.get(e).is_some_and(|ed| ed.endpoints[1] == vb)
-            && kt
-                .vertices
-                .get(vb)
-                .is_some_and(|x| x.is_reflex_or_straight())
+            && kt.vertices.get(vb).is_some_and(
+                super::super::wavefront::vertex::WavefrontVertex::is_reflex_or_straight,
+            )
         {
             return true;
         }
@@ -249,7 +252,7 @@ fn adjacent_wavefront_is_reflex_or_straight(
     false
 }
 
-pub fn process_check_refinement_queue(
+pub(crate) fn process_check_refinement_queue(
     kt: &mut KineticTriangulation,
     mut queue: Option<&mut EventQueue>,
     time: f64,
@@ -259,11 +262,9 @@ pub fn process_check_refinement_queue(
         guard += 1;
         if guard > 100_000 {
             return Err(crate::error::PropagationError::NonAdvancingLoop {
-                component: kt
-                    .triangles
-                    .get(tid)
-                    .map(|t| t.component as usize)
-                    .unwrap_or(0),
+                component: kt.triangles.get(tid).map_or(0, |t| {
+                    usize::try_from(t.component).expect("event components are nonnegative")
+                }),
                 time,
             }
             .into());
@@ -273,7 +274,7 @@ pub fn process_check_refinement_queue(
     Ok(())
 }
 
-pub fn refine_triangulation_initial(kt: &mut KineticTriangulation) -> Result<(), SkeletonError> {
+pub(crate) fn refine_triangulation_initial(kt: &mut KineticTriangulation) {
     // Keep the pre-queue multi-pass at t=0: C++ one-pass+guard drops
     // weighted/srpg_octo0000035-random-2 131→130. Per-event drain uses
     // refine_triangulation (reflex-or-straight guard).
@@ -305,7 +306,7 @@ pub fn refine_triangulation_initial(kt: &mut KineticTriangulation) -> Result<(),
             if n_reflex != 1 {
                 continue;
             }
-            let ri = reflex_idx.unwrap();
+            let ri = reflex_idx.expect("exactly one reflex corner");
             if t.wavefronts[ri].is_some() {
                 continue;
             }
@@ -313,8 +314,7 @@ pub fn refine_triangulation_initial(kt: &mut KineticTriangulation) -> Result<(),
             if kt
                 .triangles
                 .get(nid)
-                .map(|n| n.is_unbounded || !n.live())
-                .unwrap_or(true)
+                .map_or(true, |n| n.is_unbounded || !n.live())
             {
                 continue;
             }
@@ -324,13 +324,11 @@ pub fn refine_triangulation_initial(kt: &mut KineticTriangulation) -> Result<(),
             let ok = kt
                 .triangles
                 .get(tid)
-                .map(|t| t.check_side_xor().is_ok())
-                .unwrap_or(false)
+                .is_some_and(|t| t.check_side_xor().is_ok())
                 && kt
                     .triangles
                     .get(nid)
-                    .map(|t| t.check_side_xor().is_ok())
-                    .unwrap_or(false);
+                    .is_some_and(|t| t.check_side_xor().is_ok());
             if !ok {
                 let _ = raw_flip(kt, tid, ri, nid);
                 continue;
@@ -341,10 +339,9 @@ pub fn refine_triangulation_initial(kt: &mut KineticTriangulation) -> Result<(),
             break;
         }
     }
-    Ok(())
 }
 
-pub fn raw_flip(
+pub(crate) fn raw_flip(
     kt: &mut KineticTriangulation,
     tid: TriangleId,
     side: usize,
@@ -366,20 +363,20 @@ pub fn raw_flip(
     let (v, o) = {
         let t = &kt.triangles[tid];
         let n = &kt.triangles[ntid];
-        (t.vertices[side].unwrap(), n.vertices[nidx].unwrap())
+        (t.vertex(side), n.vertex(nidx))
     };
 
     // C++ do_raw_flip_inner assigns vertices[] directly — not set_vertex,
     // which rewrites wavefront endpoints on sides that are about to move.
     let inf = kt.infinite_vertex;
     {
-        let t = kt.triangles.get_mut(tid).unwrap();
+        let t = &mut kt.triangles[tid];
         t.vertices[ccw(side)] = Some(o);
         t.is_unbounded = inf.is_some() && t.vertices.contains(&inf);
         t.invalidate_collapse();
     }
     {
-        let n = kt.triangles.get_mut(ntid).unwrap();
+        let n = &mut kt.triangles[ntid];
         n.vertices[ccw(nidx)] = Some(v);
         n.is_unbounded = inf.is_some() && n.vertices.contains(&inf);
         n.invalidate_collapse();
@@ -397,13 +394,13 @@ pub fn raw_flip(
     };
 
     {
-        let t = kt.triangles.get_mut(tid).unwrap();
+        let t = &mut kt.triangles[tid];
         t.neighbors[side] = n_nb_cw;
         t.wavefronts[side] = n_wf_cw;
         t.invalidate_collapse();
     }
     {
-        let n = kt.triangles.get_mut(ntid).unwrap();
+        let n = &mut kt.triangles[ntid];
         n.neighbors[nidx] = t_nb_cw;
         n.wavefronts[nidx] = t_wf_cw;
         n.invalidate_collapse();
@@ -411,13 +408,13 @@ pub fn raw_flip(
 
     // pair t and n
     {
-        let n = kt.triangles.get_mut(ntid).unwrap();
+        let n = &mut kt.triangles[ntid];
         n.neighbors[cw(nidx)] = Some(tid);
         n.wavefronts[cw(nidx)] = None;
         n.invalidate_collapse();
     }
     {
-        let t = kt.triangles.get_mut(tid).unwrap();
+        let t = &mut kt.triangles[tid];
         t.neighbors[cw(side)] = Some(ntid);
         t.wavefronts[cw(side)] = None;
         t.invalidate_collapse();

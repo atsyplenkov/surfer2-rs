@@ -28,8 +28,6 @@ pub(crate) fn initialize_kinetic(
     restrict: i32,
     interior_filter: Option<&[usize]>,
 ) -> Result<KineticTriangulation, SkeletonError> {
-    use crate::triangulation::kinetic::{ccw, cw};
-
     let mut kt = KineticTriangulation::new();
     kt.restrict_component = restrict;
 
@@ -39,7 +37,7 @@ pub(crate) fn initialize_kinetic(
         let mut v =
             WavefrontVertex::new_kinetic(*p, Point2::new(0.0, 0.0), 0.0, InfiniteSpeedType::None);
         v.is_initial = true;
-        v.source_input_vertex = Some(vi as u32);
+        v.source_input_vertex = Some(crate::mesh_id(vi));
         input_vertex_ids.push(kt.vertices.insert(v));
     }
 
@@ -63,14 +61,14 @@ pub(crate) fn initialize_kinetic(
             }
         } else {
             let comp = basic.components[ti];
-            if restrict >= 0 && comp != Some(restrict as u32) {
+            if restrict >= 0 && comp != u32::try_from(restrict).ok() {
                 continue;
             }
         }
         let component = if restrict == -2 {
             0
         } else {
-            basic.components[ti].unwrap_or(0) as i32
+            i32::try_from(basic.components[ti].unwrap_or(0)).expect("component labels fit in i32")
         };
         let tid = kt.alloc_triangle(component);
         for i in 0..3 {
@@ -106,6 +104,25 @@ pub(crate) fn initialize_kinetic(
         attach_unbounded_hull(&mut kt, basic, &tri_map, &input_vertex_ids, restrict);
     }
 
+    create_wavefront_edges(&mut kt, input, basic, &tid_to_ti)?;
+    create_kinetic_vertices(&mut kt, input)?;
+    create_bevels(&mut kt, input)?;
+    refine_triangulation_initial(&mut kt);
+    kt.has_nonunit_weight = kt
+        .edges
+        .values()
+        .any(|e| (e.supporting_line.weight - 1.0).abs() > 1e-15);
+
+    Ok(kt)
+}
+
+fn create_wavefront_edges(
+    kt: &mut KineticTriangulation,
+    input: &Pslg,
+    basic: &BasicTriangulation,
+    tid_to_ti: &std::collections::HashMap<TriangleId, usize>,
+) -> Result<(), SkeletonError> {
+    use crate::triangulation::kinetic::{ccw, cw};
     // Wavefront edges: one per constrained triangle side, oriented so the left
     // normal points into the triangle (toward the opposite vertex).
     let tids: Vec<_> = kt.triangles.keys().collect();
@@ -125,19 +142,13 @@ pub(crate) fn initialize_kinetic(
                     let t = &kt.triangles[tid];
                     let va = t.vertices[ccw(s)]?;
                     let vb = t.vertices[cw(s)]?;
-                    input_edge_between(input, &kt, va, vb)
+                    input_edge_between(input, kt, va, vb)
                 });
-            let weight = source_edge
-                .map(|ei| input.edges()[ei as usize].weight)
-                .unwrap_or(1.0);
+            let weight = source_edge.map_or(1.0, |ei| input.edges()[crate::index(ei)].weight);
 
             let (va, vb, vc) = {
                 let t = &kt.triangles[tid];
-                (
-                    t.vertices[ccw(s)].unwrap(),
-                    t.vertices[cw(s)].unwrap(),
-                    t.vertices[s].unwrap(),
-                )
+                (t.vertex(ccw(s)), t.vertex(cw(s)), t.vertex(s))
             };
             let vc_inf = kt.infinite_vertex == Some(vc);
             let mut pa = kt.vertices[va].pos_zero;
@@ -157,7 +168,7 @@ pub(crate) fn initialize_kinetic(
                     detail: "bad supporting line".into(),
                 }
             })?;
-            let face = kt.faces.len() as u32;
+            let face = crate::mesh_id(kt.faces.len());
             kt.faces.push(SkeletonFaceMeta {
                 source_input_edge: source_edge,
                 is_beveling: source_edge.is_none(),
@@ -182,15 +193,7 @@ pub(crate) fn initialize_kinetic(
         }
     }
 
-    create_kinetic_vertices(&mut kt, input)?;
-    create_bevels(&mut kt, input)?;
-    refine_triangulation_initial(&mut kt)?;
-    kt.has_nonunit_weight = kt
-        .edges
-        .values()
-        .any(|e| (e.supporting_line.weight - 1.0).abs() > 1e-15);
-
-    Ok(kt)
+    Ok(())
 }
 
 fn edge_on_point_set_hull(pts: &[Point2], a: Point2, b: Point2) -> bool {
@@ -222,8 +225,8 @@ fn input_edge_between(
     va: VertexId,
     vb: VertexId,
 ) -> Option<u32> {
-    let ia = kt.vertices.get(va)?.source_input_vertex? as usize;
-    let ib = kt.vertices.get(vb)?.source_input_vertex? as usize;
+    let ia = crate::index(kt.vertices.get(va)?.source_input_vertex?);
+    let ib = crate::index(kt.vertices.get(vb)?.source_input_vertex?);
     input
         .edges()
         .iter()
@@ -231,7 +234,7 @@ fn input_edge_between(
             let (a, b) = e.normalized_endpoints();
             (a == ia && b == ib) || (a == ib && b == ia)
         })
-        .map(|i| i as u32)
+        .map(crate::mesh_id)
 }
 
 /// One unbounded triangle per unique CDT hull edge + a shared infinite vertex.
@@ -282,9 +285,24 @@ fn attach_unbounded_hull(
 
     // Prefer components from tagging's infinite ring; fall back to geometric hull.
     let mut hull = Vec::new();
-    if !basic.infinite_hull.is_empty() {
+    if basic.infinite_hull.is_empty() {
+        for (_ia, _ib, tid, s, a, b, constrained) in seen {
+            let pa = kt.vertices[a].pos_zero;
+            let pb = kt.vertices[b].pos_zero;
+            if !edge_on_point_set_hull(&basic.vertices, pa, pb) {
+                continue;
+            }
+            let comp = kt.triangles[tid].component;
+            if restrict >= 0 && comp != restrict {
+                continue;
+            }
+            hull.push((Some(tid), s, a, b, constrained, comp));
+        }
+    } else {
         for &(ti, s, comp) in &basic.infinite_hull {
-            if restrict >= 0 && comp as i32 != restrict {
+            if restrict >= 0
+                && i32::try_from(comp).expect("component labels fit in i32") != restrict
+            {
                 continue;
             }
             // Finite side may be omitted under Index(c) when it belongs to
@@ -312,26 +330,26 @@ fn attach_unbounded_hull(
                     basic.constraints[ti][s].is_some(),
                 )
             };
-            hull.push((tid_opt, s, a, b, constrained, comp as i32));
-        }
-    } else {
-        for (_ia, _ib, tid, s, a, b, constrained) in seen {
-            let pa = kt.vertices[a].pos_zero;
-            let pb = kt.vertices[b].pos_zero;
-            if !edge_on_point_set_hull(&basic.vertices, pa, pb) {
-                continue;
-            }
-            let comp = kt.triangles[tid].component;
-            if restrict >= 0 && comp != restrict {
-                continue;
-            }
-            hull.push((Some(tid), s, a, b, constrained, comp));
+            hull.push((
+                tid_opt,
+                s,
+                a,
+                b,
+                constrained,
+                i32::try_from(comp).expect("component labels fit in i32"),
+            ));
         }
     }
     if hull.is_empty() {
         return;
     }
 
+    attach_hull_ring(kt, &hull);
+}
+
+type HullSide = (Option<TriangleId>, usize, VertexId, VertexId, bool, i32);
+
+fn attach_hull_ring(kt: &mut KineticTriangulation, hull: &[HullSide]) {
     let mut inf = WavefrontVertex::new_kinetic(
         Point2::new(0.0, 0.0),
         Point2::new(0.0, 0.0),
@@ -344,7 +362,7 @@ fn attach_unbounded_hull(
 
     // U: [∞, b, a] so hull side 0 has ccw=b, cw=a (exterior left of b→a).
     let mut ub = Vec::with_capacity(hull.len());
-    for (ftid, fs, a, b, constrained, fcomp) in &hull {
+    for (ftid, fs, a, b, constrained, fcomp) in hull {
         let uid = kt.alloc_triangle(*fcomp);
         kt.set_vertex(uid, 0, inf_id);
         kt.set_vertex(uid, 1, *b);
@@ -394,17 +412,19 @@ fn create_kinetic_vertices(
 
     let tids: Vec<_> = kt.triangles.keys().collect();
     for tid in tids {
-        if !kt.triangles.get(tid).map(|t| t.live()).unwrap_or(false) {
+        if !kt
+            .triangles
+            .get(tid)
+            .is_some_and(super::kinetic::KineticTriangle::live)
+        {
             continue;
         }
         for i in 0..3 {
-            let l = match kt.triangles[tid].wavefronts[ccw(i)] {
-                Some(e) => e,
-                None => continue,
+            let Some(l) = kt.triangles[tid].wavefronts[ccw(i)] else {
+                continue;
             };
-            let start_v = match kt.triangles[tid].vertices[i] {
-                Some(v) => v,
-                None => continue,
+            let Some(start_v) = kt.triangles[tid].vertices[i] else {
+                continue;
             };
             if kt.infinite_vertex == Some(start_v)
                 || kt.vertices[start_v].source_input_vertex.is_none()
@@ -413,7 +433,7 @@ fn create_kinetic_vertices(
             }
             if kt.vertices[start_v]
                 .source_input_vertex
-                .is_some_and(|s| deg.get(s as usize) == Some(&1))
+                .is_some_and(|s| deg.get(crate::index(s)) == Some(&1))
             {
                 continue;
             }
@@ -428,7 +448,7 @@ fn create_kinetic_vertices(
                     }
                     .into());
                 }
-                match step_around(kt, most.0, most.1, true) {
+                match step_around(kt, most.0, most.1, cw) {
                     Some(n) if n != (tid, i) => most = n,
                     _ => break,
                 }
@@ -444,8 +464,7 @@ fn create_kinetic_vertices(
             let pos = kt.vertices[start_v].pos_zero;
             let sl_l = kt.edges[l].supporting_line;
             let sl_r = kt.edges[r].supporting_line;
-            let (_, vel) =
-                wavefront_vertex_motion(sl_l, sl_r, pos, 0.0, kt.infinite_vertex.is_none());
+            let (_, vel) = wavefront_vertex_motion(sl_l, sl_r, pos, 0.0, kt.domain());
             let ang = vertex_angle_from_lines(sl_l, sl_r);
             let mut nv = WavefrontVertex::new_kinetic(pos, vel, 0.0, InfiniteSpeedType::None);
             nv.angle = ang;
@@ -464,7 +483,7 @@ fn create_kinetic_vertices(
                     break;
                 }
                 kt.set_vertex(id, idx, nvid);
-                walk = step_around(kt, id, idx, true);
+                walk = step_around(kt, id, idx, cw);
                 if walk == Some((tid, i)) {
                     break;
                 }
@@ -491,7 +510,7 @@ fn create_bevels(kt: &mut KineticTriangulation, input: &Pslg) -> Result<(), Skel
         .filter_map(|(tid, component, tidx, i, vid)| {
             let vid = vid?;
             let src = kt.vertices[vid].source_input_vertex?;
-            if deg[src as usize] == 1 {
+            if deg[crate::index(src)] == 1 {
                 Some((component, tidx, tid, i, src))
             } else {
                 None
@@ -501,10 +520,10 @@ fn create_bevels(kt: &mut KineticTriangulation, input: &Pslg) -> Result<(), Skel
     starts.sort_unstable_by_key(|s| (s.0, s.1));
     let mut seen = vec![false; input.vertex_count()];
     for (_, _, tid, i, src) in starts {
-        if seen[src as usize] {
+        if seen[crate::index(src)] {
             continue;
         }
-        seen[src as usize] = true;
+        seen[crate::index(src)] = true;
         create_bevels_at_vertex(kt, tid, i)?;
     }
     Ok(())
@@ -517,12 +536,9 @@ fn create_bevels_at_vertex(
 ) -> Result<(), SkeletonError> {
     use crate::triangulation::kinetic::{ccw, cw};
 
-    let (most_ccw, most_cw) = (
-        most_around(kt, tid, i, false),
-        most_around(kt, tid, i, true),
-    );
-    let l = kt.triangles[most_ccw.0].wavefronts[ccw(most_ccw.1)];
-    let r = kt.triangles[most_cw.0].wavefronts[cw(most_cw.1)];
+    let (fan_start, fan_end) = (most_around(kt, tid, i, ccw), most_around(kt, tid, i, cw));
+    let l = kt.triangles[fan_start.0].wavefronts[ccw(fan_start.1)];
+    let r = kt.triangles[fan_end.0].wavefronts[cw(fan_end.1)];
     let (Some(l), Some(r)) = (l, r) else {
         return Ok(());
     };
@@ -531,7 +547,7 @@ fn create_bevels_at_vertex(
         return Ok(());
     }
 
-    let pos = kt.vertices[kt.triangles[tid].vertices[i].unwrap()].pos_zero;
+    let pos = kt.vertices[kt.triangles[tid].vertex(i)].pos_zero;
     let dl = kt.edges[l].supporting_line.direction;
     // C++: opposite(l).perpendicular(p) → dir = rot90ccw(-D) = (Dy, -Dx)
     let bevel_dir = Point2::new(dl.y, -dl.x);
@@ -539,19 +555,13 @@ fn create_bevels_at_vertex(
         .ok_or_else(|| crate::error::PropagationError::TopologyInvariant {
             detail: "bevel supporting line".into(),
         })?;
-    let face = kt.faces.len() as u32;
+    let face = crate::mesh_id(kt.faces.len());
     kt.faces.push(SkeletonFaceMeta {
         source_input_edge: None,
         is_beveling: true,
         component: kt.triangles[tid].component,
     });
-    let mut bevel = WavefrontEdge::new(
-        [kt.triangles[tid].vertices[i].unwrap(); 2],
-        sl,
-        face,
-        None,
-        true,
-    );
+    let mut bevel = WavefrontEdge::new([kt.triangles[tid].vertex(i); 2], sl, face, None, true);
     bevel.is_initial = true;
     let bevel_id = kt.edges.insert(bevel);
 
@@ -565,7 +575,7 @@ fn create_bevels_at_vertex(
     }
 
     // Stamp most-ccw side with v0, split once, rest with v1.
-    let mut t_it = most_ccw;
+    let mut t_it = fan_start;
     let mut new_v = v0;
     let mut current_edge = bevel_id;
     let mut last = false;
@@ -576,7 +586,7 @@ fn create_bevels_at_vertex(
             break;
         }
         kt.set_vertex(t_it.0, t_it.1, new_v);
-        let next_cw = step_around(kt, t_it.0, t_it.1, true);
+        let next_cw = step_around(kt, t_it.0, t_it.1, cw);
         let ccw_vid = kt.triangles[t_it.0].vertices[ccw(t_it.1)];
         let infinite_ccw = ccw_vid.is_some() && ccw_vid == kt.infinite_vertex;
         let (split_this, need_flip) = if last {
@@ -586,9 +596,9 @@ fn create_bevels_at_vertex(
         } else if infinite_ccw {
             // C++ unbounded: split if next-cw's ccw is not strictly left of
             // the current supporting line; flip if this triangle's cw is.
-            let next_t = next_cw.unwrap();
-            let next_ccw = kt.triangles[next_t.0].vertices[ccw(next_t.1)];
-            if let Some(nv) = next_ccw.filter(|v| Some(*v) != kt.infinite_vertex) {
+            let next_t = next_cw.expect("nonterminal fan has a clockwise neighbor");
+            let next_corner = kt.triangles[next_t.0].vertices[ccw(next_t.1)];
+            if let Some(nv) = next_corner.filter(|v| Some(*v) != kt.infinite_vertex) {
                 let sl = kt.edges[current_edge].supporting_line;
                 let split = sl.orientation_point(kt.vertices[nv].pos_zero) <= 0.0;
                 let flip = split
@@ -610,7 +620,7 @@ fn create_bevels_at_vertex(
             }
         };
         if split_this && !last {
-            let new_t = split_vertex_bevel(kt, t_it.0, t_it.1, current_edge, v1)?;
+            let new_t = split_vertex_bevel(kt, t_it.0, t_it.1, current_edge, v1);
             if need_flip {
                 if let Some(nid) = kt.triangles[new_t].neighbors[0] {
                     raw_flip(kt, new_t, 0, nid)?;
@@ -639,8 +649,7 @@ fn make_initial_kv(
         (Some(ea), Some(eb)) => {
             let sla = kt.edges[ea].supporting_line;
             let slb = kt.edges[eb].supporting_line;
-            let (_, vel) =
-                wavefront_vertex_motion(sla, slb, pos, 0.0, kt.infinite_vertex.is_none());
+            let (_, vel) = wavefront_vertex_motion(sla, slb, pos, 0.0, kt.domain());
             (vel, vertex_angle_from_lines(sla, slb))
         }
         _ => (
@@ -661,7 +670,7 @@ fn split_vertex_bevel(
     i: usize,
     new_e: crate::wavefront::edge::EdgeId,
     new_v: VertexId,
-) -> Result<TriangleId, SkeletonError> {
+) -> TriangleId {
     use crate::triangulation::kinetic::{ccw, cw};
 
     let component = kt.triangles[tid].component;
@@ -676,7 +685,7 @@ fn split_vertex_bevel(
         )
     };
     {
-        let n = kt.triangles.get_mut(new_t).unwrap();
+        let n = &mut kt.triangles[new_t];
         n.wavefronts[0] = None;
         n.wavefronts[1] = Some(new_e);
         n.wavefronts[2] = wf_cw;
@@ -692,7 +701,7 @@ fn split_vertex_bevel(
         kt.set_vertex(new_t, 2, v);
     }
     {
-        let t = kt.triangles.get_mut(tid).unwrap();
+        let t = &mut kt.triangles[tid];
         t.wavefronts[cw(i)] = None;
         t.neighbors[cw(i)] = Some(new_t);
         t.invalidate_collapse();
@@ -713,5 +722,5 @@ fn split_vertex_bevel(
             e.incident_triangle = Some(new_t);
         }
     }
-    Ok(new_t)
+    new_t
 }

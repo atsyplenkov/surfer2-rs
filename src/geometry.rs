@@ -8,26 +8,32 @@ use crate::error::InputError;
 /// Finite 2D point with projected coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point2 {
+    /// Horizontal coordinate.
     pub x: f64,
+    /// Vertical coordinate.
     pub y: f64,
 }
 
 impl Point2 {
+    /// Creates a point from Cartesian coordinates.
     #[inline]
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
 
+    /// Interprets a coordinate pair as `[x, y]`.
     #[inline]
     pub fn from_array(xy: [f64; 2]) -> Self {
         Self { x: xy[0], y: xy[1] }
     }
 
+    /// Whether both coordinates are finite.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
 
+    /// Returns the Euclidean distance to another point.
     #[inline]
     pub fn distance_to(self, other: Point2) -> f64 {
         let dx = self.x - other.x;
@@ -41,6 +47,7 @@ impl Point2 {
         [self.x.to_bits(), self.y.to_bits()]
     }
 
+    /// Reconstructs both coordinates from their IEEE 754 bit patterns.
     #[inline]
     pub fn from_bits(bits: [u64; 2]) -> Self {
         Self {
@@ -59,21 +66,26 @@ impl From<[f64; 2]> for Point2 {
 /// Oriented segment used by public skeleton output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Segment2 {
+    /// First endpoint.
     pub start: Point2,
+    /// Second endpoint.
     pub end: Point2,
 }
 
 impl Segment2 {
+    /// Joins two points in the given order.
     #[inline]
     pub fn new(start: Point2, end: Point2) -> Self {
         Self { start, end }
     }
 
+    /// Returns the Euclidean distance between endpoints.
     #[inline]
     pub fn length(self) -> f64 {
         self.start.distance_to(self.end)
     }
 
+    /// Whether both endpoints have finite coordinates.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.start.is_finite() && self.end.is_finite()
@@ -83,6 +95,7 @@ impl Segment2 {
 /// Infinite ray used for unbounded skeleton arcs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ray2 {
+    /// Point from which the ray extends.
     pub origin: Point2,
     /// Direction need not be unit length; must be finite and non-zero.
     pub direction: Point2,
@@ -101,6 +114,7 @@ pub fn orient2d(a: Point2, b: Point2, c: Point2) -> f64 {
     )
 }
 
+/// Returns 1 for a left turn, -1 for a right turn and 0 for collinearity.
 #[inline]
 pub fn orientation_sign(a: Point2, b: Point2, c: Point2) -> i8 {
     let o = orient2d(a, b, c);
@@ -128,6 +142,9 @@ pub fn segments_properly_intersect(a0: Point2, a1: Point2, b0: Point2, b1: Point
 
 /// Validate a coordinate is finite.
 #[inline]
+///
+/// # Errors
+/// Returns an input error if either coordinate is nonfinite.
 pub fn require_finite_point(p: Point2, index: usize) -> Result<(), InputError> {
     if p.is_finite() {
         Ok(())
@@ -158,10 +175,10 @@ pub(crate) fn scene_extent(pts: impl Iterator<Item = Point2>) -> f64 {
         max_x = max_x.max(p.x);
         max_y = max_y.max(p.y);
     }
-    if !any {
-        0.0
-    } else {
+    if any {
         (max_x - min_x).hypot(max_y - min_y)
+    } else {
+        0.0
     }
 }
 

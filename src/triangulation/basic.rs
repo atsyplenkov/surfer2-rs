@@ -16,6 +16,7 @@ use crate::input::Pslg;
 /// Owned static triangulation copied out of Spade.
 #[derive(Debug, Clone)]
 pub struct BasicTriangulation {
+    /// Coordinates indexed by the triangulation's vertex indices.
     pub vertices: Vec<Point2>,
     /// Finite triangles as vertex index triples (CCW).
     pub triangles: Vec<[usize; 3]>,
@@ -23,10 +24,11 @@ pub struct BasicTriangulation {
     /// to vertices\[i\] standard: side i connects vertices\[(i+1)%3\]–\[(i+2)%3\]).
     /// Neighbor triangle index or `None` if boundary/wavefront constraint.
     pub neighbors: Vec<[Option<usize>; 3]>,
-    /// If side is constrained, Some(input_edge_id).
+    /// If side is constrained, `Some(input_edge_id)`.
     pub constraints: Vec<[Option<u32>; 3]>,
     /// Component id per finite triangle; `None` = exterior / unrestricted.
     pub components: Vec<Option<u32>>,
+    /// Largest assigned component index, if any.
     pub max_component: Option<u32>,
     /// Convex-hull edge → infinite-face component from C++-style tagging.
     /// Each entry is `(finite_ti, side, component)` for one CH edge.
@@ -53,6 +55,10 @@ impl spade::HasPosition for VertexData {
 
 type Cdt2 = ConstrainedDelaunayTriangulation<VertexData>;
 
+/// Builds a constrained Delaunay mesh and labels its planar components.
+///
+/// # Errors
+/// Reports vertex insertion, constraint recovery or region labeling failures.
 pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, TriangulationError> {
     if pslg.vertices().is_empty() || pslg.edges().is_empty() {
         return Err(TriangulationError::RegionClassification);
@@ -88,7 +94,7 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
     for (ei, e) in pslg.edges().iter().enumerate() {
         let [a, b] = input_edge_endpoints[ei];
         let (a, b) = canonical(a, b);
-        edge_lookup.insert((a, b), ei as u32);
+        edge_lookup.insert((a, b), crate::mesh_id(ei));
         let h0 = input_to_handle[e.vertices[0]];
         let h1 = input_to_handle[e.vertices[1]];
         let _added = cdt.add_constraint(h0, h1);
@@ -105,21 +111,7 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
         }
     }
 
-    // Collect finite faces
-    let mut triangles = Vec::new();
-    for face in cdt.inner_faces() {
-        let vs = face.vertices();
-        if vs.len() != 3 {
-            continue;
-        }
-        let tri = [
-            vs[0].data().input_index,
-            vs[1].data().input_index,
-            vs[2].data().input_index,
-        ];
-        triangles.push(ensure_ccw(pslg.vertices(), tri));
-    }
-
+    let triangles = finite_triangles(&cdt, pslg.vertices());
     let n = triangles.len();
     let mut neighbors = vec![[None; 3]; n];
     let mut constraints = vec![[None; 3]; n];
@@ -148,7 +140,7 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
     // temporary infinite-face ring (hull edges) so unconstrained exterior
     // adjacency matches CGAL; do not mutate finite `neighbors` (hull
     // attachment and interior selection need `None` on the boundary).
-    let (aug_neighbors, aug_constraints, hull, n_aug) =
+    let (aug_neighbors, aug_constraints, hull) =
         augment_with_infinite_ring(pslg.vertices(), &triangles, &neighbors, &constraints);
 
     let first = input_edge_endpoints
@@ -168,10 +160,56 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
             .map(|k| n + k)
     });
 
+    let (assigned, max_component) = label_components(left, n, &aug_neighbors, &aug_constraints);
+    let components = assigned[..n].to_vec();
+    let infinite_hull: Vec<(usize, usize, u32)> = hull
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &(ti, s, _, _))| assigned[n + k].map(|c| (ti, s, c)))
+        .collect();
+
+    Ok(BasicTriangulation {
+        vertices: pslg.vertices().to_vec(),
+        triangles,
+        neighbors,
+        constraints,
+        components,
+        max_component,
+        infinite_hull,
+        input_edge_endpoints,
+    })
+}
+
+fn finite_triangles(cdt: &Cdt2, vertices: &[Point2]) -> Vec<[usize; 3]> {
+    // Collect finite faces
+    let mut triangles = Vec::new();
+    for face in cdt.inner_faces() {
+        let vs = face.vertices();
+        if vs.len() != 3 {
+            continue;
+        }
+        let tri = [
+            vs[0].data().input_index,
+            vs[1].data().input_index,
+            vs[2].data().input_index,
+        ];
+        triangles.push(ensure_ccw(vertices, tri));
+    }
+
+    triangles
+}
+
+fn label_components(
+    left: Option<usize>,
+    n: usize,
+    aug_neighbors: &[[Option<usize>; 3]],
+    aug_constraints: &[[Option<u32>; 3]],
+) -> (Vec<Option<u32>>, Option<u32>) {
+    let n_aug = aug_neighbors.len();
     let mut assigned = vec![None; n_aug];
     let mut queued_potential = vec![false; n_aug];
     let mut queued_this = vec![false; n_aug];
-    let mut next_id: i32 = -1;
+    let mut max_component = None;
 
     let mut potential: VecDeque<usize> = VecDeque::new();
     if let Some(t) = left {
@@ -183,8 +221,8 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
         if queued_this[f0] {
             continue;
         }
-        next_id += 1;
-        let comp = next_id as u32;
+        let comp = max_component.map_or(0, |id| id + 1);
+        max_component = Some(comp);
         let mut this_component: VecDeque<usize> = VecDeque::new();
         queued_this[f0] = true;
         this_component.push_back(f0);
@@ -211,38 +249,18 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
 
     // Finite faces only in the stored labeling. C++ also labels infinite
     // faces; max_component still reflects seeds that may have been infinite.
-    let mut components: Vec<Option<u32>> = assigned[..n].to_vec();
-    let mut max_component = if next_id >= 0 {
-        Some(next_id as u32)
-    } else {
-        None
-    };
+
     // Any finite face still unlabeled is disconnected from the seed even via
     // the infinite ring — keep a distinct id rather than leaving None.
-    for c in &mut components {
+    for c in &mut assigned[..n] {
         if c.is_none() {
-            let id = max_component.map(|m| m + 1).unwrap_or(0);
+            let id = max_component.map_or(0, |m| m + 1);
             *c = Some(id);
             max_component = Some(id);
         }
     }
 
-    let infinite_hull: Vec<(usize, usize, u32)> = hull
-        .iter()
-        .enumerate()
-        .filter_map(|(k, &(ti, s, _, _))| assigned[n + k].map(|c| (ti, s, c)))
-        .collect();
-
-    Ok(BasicTriangulation {
-        vertices: pslg.vertices().to_vec(),
-        triangles,
-        neighbors,
-        constraints,
-        components,
-        max_component,
-        infinite_hull,
-        input_edge_endpoints,
-    })
+    (assigned, max_component)
 }
 
 /// Temporary infinite faces for one convex-hull edge each, linked in a ring
@@ -257,7 +275,6 @@ fn augment_with_infinite_ring(
     Vec<[Option<usize>; 3]>,
     Vec<[Option<u32>; 3]>,
     Vec<(usize, usize, usize, usize)>,
-    usize,
 ) {
     let n = triangles.len();
     // Dedup colinear CDT twins that share endpoints and both lack a neighbor.
@@ -329,7 +346,7 @@ fn augment_with_infinite_ring(
         }
     }
 
-    (aug_neighbors, aug_constraints, hull, n_aug)
+    (aug_neighbors, aug_constraints, hull)
 }
 
 fn edge_on_point_set_hull(pts: &[Point2], a: Point2, b: Point2) -> bool {
@@ -357,6 +374,12 @@ fn edge_on_point_set_hull(pts: &[Point2], a: Point2, b: Point2) -> bool {
 
 /// Odd/even interior selection for a polygon CDT: faces reachable from outer
 /// by crossing an odd number of constraints form the interior.
+///
+/// # Errors
+/// Returns a classification error if no interior can be identified.
+///
+/// # Panics
+/// Panics if neighbor indices or side arrays are inconsistent with the triangles.
 pub fn select_polygon_interior(
     basic: &BasicTriangulation,
 ) -> Result<Vec<usize>, TriangulationError> {
@@ -375,11 +398,7 @@ pub fn select_polygon_interior(
     for (ti, slot) in parity.iter_mut().enumerate() {
         for s in 0..3 {
             if basic.neighbors[ti][s].is_none() {
-                let p = if basic.constraints[ti][s].is_some() {
-                    1u8
-                } else {
-                    0u8
-                };
+                let p = u8::from(basic.constraints[ti][s].is_some());
                 match *slot {
                     None => {
                         *slot = Some(p);
@@ -401,14 +420,10 @@ pub fn select_polygon_interior(
     }
 
     while let Some(t) = q.pop_front() {
-        let p = parity[t].unwrap();
+        let p = parity[t].expect("only labeled triangles are queued");
         for s in 0..3 {
             if let Some(nb) = basic.neighbors[t][s] {
-                let cross = if basic.constraints[t][s].is_some() {
-                    1
-                } else {
-                    0
-                };
+                let cross = u8::from(basic.constraints[t][s].is_some());
                 let np = p ^ cross;
                 if parity[nb].is_none() {
                     parity[nb] = Some(np);
@@ -568,7 +583,7 @@ mod tests {
         let basic = build_basic_triangulation(&poly.as_pslg().unwrap()).unwrap();
         let mut present = vec![false; poly.edges().len()];
         for &edge in basic.constraints.iter().flatten().flatten() {
-            present[edge as usize] = true;
+            present[crate::index(edge)] = true;
         }
         assert!(present.iter().all(|&found| found), "{present:?}");
         let interior = select_polygon_interior(&basic).unwrap();

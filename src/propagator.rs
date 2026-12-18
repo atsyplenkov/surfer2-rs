@@ -12,7 +12,10 @@ use crate::stats::Stats;
 use crate::triangulation::around_vertex::{most_around, step_around};
 use crate::triangulation::basic::{build_basic_triangulation, select_polygon_interior};
 use crate::triangulation::collapse::compute_collapse;
-use crate::triangulation::refine::{apply_event_refinement, do_flip, mark_modified, raw_flip};
+use crate::triangulation::kinetic::event_side;
+use crate::triangulation::refine::{
+    apply_event_refinement, do_flip, mark_modified, raw_flip, QueueEnd,
+};
 use crate::triangulation::{initialize_kinetic, KineticTriangulation, TriangleId};
 use crate::wavefront::edge::WavefrontEdge;
 use crate::wavefront::split_leftover::{
@@ -25,18 +28,30 @@ use crate::wavefront::vertex::{
 };
 use crate::{ComponentMode, Options};
 
-/// UTM / metre-valued inputs: 5 mm snap. Unit GraphML uses near-exact
+/// UTM / metre-valued inputs: 5 mm snap. Unit `GraphML` uses near-exact
 /// equality so C++ double's ~1e-11 hub chords are not merged.
 const JUNCTION_EPS_METRE: f64 = 5e-3;
 const JUNCTION_EPS_UNIT: f64 = 1e-15;
 const JUNCTION_METRE_SCALE: f64 = 1e3;
 
+#[derive(Clone, Copy)]
+enum VertexLink {
+    HeadToTail,
+    HeadToHead,
+}
+
 /// Incremental propagator with step/finish.
+#[derive(Debug)]
 pub struct Propagator {
+    /// Moving mesh and the traces accumulated so far.
     pub kt: KineticTriangulation,
+    /// Scheduled triangle collapses and deferred updates.
     pub queue: EventQueue,
+    /// Current component's wavefront time.
     pub time: f64,
+    /// Cumulative event counters.
     pub stats: Stats,
+    /// Whether propagation has reached its terminal state.
     pub finalized: bool,
     /// When true, run topology invariants after every event (debug/tests).
     pub check_invariants_each_step: bool,
@@ -49,25 +64,27 @@ pub struct Propagator {
 }
 
 impl Propagator {
+    /// Initializes the selected graph components and seeds their events.
+    ///
+    /// # Errors
+    /// Returns an error if triangulation, component selection or event initialization fails.
     pub fn from_pslg(input: &Pslg, options: &Options) -> Result<Self, SkeletonError> {
         let basic = build_basic_triangulation(input)?;
         let restrict = match options.components {
-            ComponentMode::Index(i) => i as i32,
+            ComponentMode::Index(i) => {
+                let max = crate::index(basic.max_component.unwrap_or(0));
+                i32::try_from(i).ok().filter(|_| i <= max).ok_or(
+                    TriangulationError::ComponentOutOfRange {
+                        index: i,
+                        count: max + 1,
+                    },
+                )?
+            }
             ComponentMode::AllSequential => -1,
             ComponentMode::AllSimultaneous => -2,
         };
-        if let ComponentMode::Index(i) = options.components {
-            let max = basic.max_component.unwrap_or(0) as usize;
-            if i > max {
-                return Err(TriangulationError::ComponentOutOfRange {
-                    index: i,
-                    count: max + 1,
-                }
-                .into());
-            }
-        }
         let mut kt = initialize_kinetic(&basic, input, restrict, None)?;
-        let mut queue = EventQueue::with_capacity(kt.next_tidx as usize);
+        let mut queue = EventQueue::with_capacity(crate::index(kt.next_tidx));
         seed_queue(&mut kt, &mut queue, 0.0)?;
         let junction_eps = junction_eps_from_extent(kt.footprint_extent());
         Ok(Self {
@@ -84,14 +101,23 @@ impl Propagator {
         })
     }
 
+    /// Initializes propagation inside the exterior ring and outside the holes.
+    ///
+    /// # Errors
+    /// Returns an error if triangulation, component selection or event initialization fails.
     pub fn from_polygon(polygon: &Polygon) -> Result<Self, SkeletonError> {
         let pslg = polygon.as_pslg()?;
         let basic = build_basic_triangulation(&pslg)?;
         let interior = select_polygon_interior(&basic)?;
         // Component of interior faces — restrict to that component id (usually 0 or 1).
         let comp = basic.components[interior[0]].unwrap_or(0);
-        let mut kt = initialize_kinetic(&basic, &pslg, comp as i32, Some(&interior))?;
-        let mut queue = EventQueue::with_capacity(kt.next_tidx as usize);
+        let mut kt = initialize_kinetic(
+            &basic,
+            &pslg,
+            i32::try_from(comp).map_err(|_| TriangulationError::RegionClassification)?,
+            Some(&interior),
+        )?;
+        let mut queue = EventQueue::with_capacity(crate::index(kt.next_tidx));
         seed_queue(&mut kt, &mut queue, 0.0)?;
         let junction_eps = junction_eps_from_extent(kt.footprint_extent());
         Ok(Self {
@@ -112,10 +138,15 @@ impl Propagator {
         a.distance_to(b) <= self.junction_eps
     }
 
+    /// Returns the current wavefront time, which can reset between components.
     pub fn current_time(&self) -> f64 {
         self.time
     }
 
+    /// Returns the next scheduled time, or `None` after the last event.
+    ///
+    /// # Errors
+    /// Returns an error if updates or removals are pending.
     pub fn next_event_time(&self) -> Result<Option<f64>, SkeletonError> {
         if self.finalized {
             return Ok(None);
@@ -126,11 +157,15 @@ impl Propagator {
         }
     }
 
+    /// Borrows the accumulated propagation statistics.
     pub fn stats(&self) -> &Stats {
         &self.stats
     }
 
     /// Process a single event. Returns false when finished.
+    ///
+    /// # Errors
+    /// Returns an error if an event is inconsistent or the mesh loses connectivity.
     pub fn step(&mut self) -> Result<bool, SkeletonError> {
         if self.finalized {
             return Ok(false);
@@ -155,7 +190,7 @@ impl Propagator {
             self.simultaneous_streak += 1;
             if self.simultaneous_streak > 10_000 {
                 return Err(crate::error::PropagationError::NonAdvancingLoop {
-                    component: spec.component as usize,
+                    component: usize::try_from(spec.component).unwrap_or(usize::MAX),
                     time: spec.time,
                 }
                 .into());
@@ -174,7 +209,7 @@ impl Propagator {
         // Absolute safety bound (independent of time advance).
         if self.stats.events_processed > 5_000_000 {
             return Err(crate::error::PropagationError::NonAdvancingLoop {
-                component: spec.component as usize,
+                component: usize::try_from(spec.component).unwrap_or(usize::MAX),
                 time: spec.time,
             }
             .into());
@@ -198,6 +233,10 @@ impl Propagator {
         Ok(true)
     }
 
+    /// Processes events until propagation terminates.
+    ///
+    /// # Errors
+    /// Returns an error if an event is inconsistent or the mesh loses connectivity.
     pub fn finish(&mut self) -> Result<(), SkeletonError> {
         if self.finalized {
             return Ok(());
@@ -259,13 +298,17 @@ impl Propagator {
             .iter()
             .filter(|(id, v)| {
                 self.kt.infinite_vertex != Some(*id)
-                    && v.time_stop.is_some_and(|t| t.is_finite())
+                    && v.time_stop.is_some_and(f64::is_finite)
                     && v.pos_stop.is_some()
                     && (v.next_vertex[0].is_none() || v.next_vertex[1].is_none())
             })
             .count()
     }
 
+    /// Completes propagation and assembles the skeleton subdivision.
+    ///
+    /// # Errors
+    /// Reports propagation failures or inconsistent skeleton topology.
     pub fn into_skeleton(mut self) -> Result<Skeleton, SkeletonError> {
         if !self.finalized {
             while self.step()? {}
@@ -277,7 +320,7 @@ impl Propagator {
     fn handle_event(&mut self, tidx: u32, spec: CollapseSpec) -> Result<(), SkeletonError> {
         let tid = self.kt.triangle_by_tidx(tidx).ok_or({
             crate::error::PropagationError::InconsistentEvent {
-                triangle: tidx as u64,
+                triangle: u64::from(tidx),
                 time: spec.time,
             }
         })?;
@@ -293,15 +336,15 @@ impl Propagator {
             CollapseType::SplitOrFlipRefine => self.handle_split_or_flip(tid, spec)?,
             CollapseType::VertexMovesOverSpoke => self.handle_flip(tid, spec)?,
             CollapseType::FaceHasInfinitelyFastVertexOpposing => {
-                self.handle_inf_opposing(tid, spec)?
+                self.handle_inf_opposing(tid, spec)?;
             }
             CollapseType::FaceHasInfinitelyFastVertexWeighted => {
-                self.handle_inf_weighted(tid, spec)?
+                self.handle_inf_weighted(tid, spec)?;
             }
             CollapseType::CcwVertexLeavesCh => self.handle_ccw_leaves(tid, spec)?,
             CollapseType::InvalidEvent | CollapseType::Undefined | CollapseType::Never => {
                 return Err(crate::error::PropagationError::InconsistentEvent {
-                    triangle: tidx as u64,
+                    triangle: u64::from(tidx),
                     time: spec.time,
                 }
                 .into());
@@ -324,23 +367,24 @@ impl Propagator {
         let slow = *verts
             .iter()
             .min_by(|&&i, &&j| speed(i).total_cmp(&speed(j)))?;
-        let p = self.kt.vertices[slow].position_at(time);
+        let point = self.kt.vertices[slow].position_at(time);
         for id in [a, b, c] {
             let edge = &self.kt.edges[id];
             let line = edge.supporting_line;
-            let distance = line.orientation_point(p) / line.direction.x.hypot(line.direction.y);
+            let distance = line.orientation_point(point) / line.direction.x.hypot(line.direction.y);
             let offset = time * line.weight;
-            let scale = p.x.abs() + p.y.abs() + line.point.x.abs() + line.point.y.abs() + offset;
+            let scale =
+                point.x.abs() + point.y.abs() + line.point.x.abs() + line.point.y.abs() + offset;
             if (distance - offset).abs() > 16.0 * f64::EPSILON * scale {
                 return None;
             }
         }
         for id in verts {
-            let v = &self.kt.vertices[id];
-            let scale = v.pos_zero.x.abs() + v.pos_zero.y.abs() + time * speed(id);
-            if v.is_stopped()
-                || v.infinite_speed != InfiniteSpeedType::None
-                || v.position_at(time).distance_to(p) > 16.0 * f64::EPSILON * scale
+            let vertex = &self.kt.vertices[id];
+            let scale = vertex.pos_zero.x.abs() + vertex.pos_zero.y.abs() + time * speed(id);
+            if vertex.is_stopped()
+                || vertex.infinite_speed != InfiniteSpeedType::None
+                || vertex.position_at(time).distance_to(point) > 16.0 * f64::EPSILON * scale
             {
                 return None;
             }
@@ -399,7 +443,7 @@ impl Propagator {
                     .pos_stop
                     .unwrap_or_else(|| self.kt.vertices[b].position_at(time));
                 if input_triangle || meeting.is_some() || self.same_stop(pa, pb) {
-                    self.set_next_vertex(a, 0, b, false);
+                    self.set_next_vertex(a, 0, b, VertexLink::HeadToHead);
                 } else {
                     self.spawn_child_to_neighbor(a, time);
                     self.spawn_child_to_neighbor(b, time);
@@ -436,13 +480,10 @@ impl Propagator {
         spec: CollapseSpec,
     ) -> Result<(), SkeletonError> {
         use crate::triangulation::kinetic::{ccw, cw};
-        let edge_idx = spec.relevant_edge as usize;
+        let edge_idx = spec.side();
         let (va, vb) = {
             let t = &self.kt.triangles[tid];
-            (
-                t.vertices[ccw(edge_idx)].unwrap(),
-                t.vertices[cw(edge_idx)].unwrap(),
-            )
+            (t.vertex(ccw(edge_idx)), t.vertex(cw(edge_idx)))
         };
         self.stop_collapse_pair(va, vb, spec.time)?;
         self.collapse_side(tid, edge_idx, spec.time)
@@ -454,12 +495,12 @@ impl Propagator {
         spec: CollapseSpec,
     ) -> Result<(), SkeletonError> {
         use crate::triangulation::kinetic::{ccw, cw};
-        let edge_idx = spec.relevant_edge as usize;
+        let edge_idx = spec.side();
         let (va, vb, nb) = {
             let t = &self.kt.triangles[tid];
             (
-                t.vertices[ccw(edge_idx)].unwrap(),
-                t.vertices[cw(edge_idx)].unwrap(),
+                t.vertex(ccw(edge_idx)),
+                t.vertex(cw(edge_idx)),
                 t.neighbors[edge_idx],
             )
         };
@@ -509,10 +550,7 @@ impl Propagator {
 
         let (v_opp, va) = {
             let t = &self.kt.triangles[tid];
-            (
-                t.vertices[edge_idx].unwrap(),
-                t.vertices[ccw(edge_idx)].unwrap(),
-            )
+            (t.vertex(edge_idx), t.vertex(ccw(edge_idx)))
         };
 
         // If opposite vertex also meets collapse point, whole triangle dies.
@@ -549,12 +587,9 @@ impl Propagator {
                 } else if let Some(eid) = self.kt.triangles[tid].wavefronts[edge] {
                     let (a, b) = {
                         let t = &self.kt.triangles[tid];
-                        (
-                            t.vertices[ccw(edge)].unwrap(),
-                            t.vertices[cw(edge)].unwrap(),
-                        )
+                        (t.vertex(ccw(edge)), t.vertex(cw(edge)))
                     };
-                    self.set_next_vertex(a, 1, b, false);
+                    self.set_next_vertex(a, 1, b, VertexLink::HeadToHead);
                     if let Some(e) = self.kt.edges.get_mut(eid) {
                         e.dead = true;
                     }
@@ -604,10 +639,10 @@ impl Propagator {
     ) -> Result<(), SkeletonError> {
         use crate::triangulation::kinetic::{ccw, cw};
 
-        let (va, vb, na_id, nb_id, collapsing_eid) = {
+        let (va, vb, neighbor_a, neighbor_b, collapsing_eid) = {
             let t = &self.kt.triangles[tid];
-            let va = t.vertices[ccw(edge_idx)].unwrap();
-            let vb = t.vertices[cw(edge_idx)].unwrap();
+            let va = t.vertex(ccw(edge_idx));
+            let vb = t.vertex(cw(edge_idx));
             let collapsing_eid = t.wavefronts[edge_idx];
             (
                 va,
@@ -632,9 +667,9 @@ impl Propagator {
                 .flatten()
                 .find(|&eid| Some(eid) != collapsing_eid && !self.kt.edges[eid].dead)
         };
-        let ea_id = remaining(va, 0);
-        let eb_id = remaining(vb, 1);
-        let sl_pair = match (ea_id, eb_id) {
+        let incoming_edge = remaining(va, 0);
+        let outgoing_edge = remaining(vb, 1);
+        let sl_pair = match (incoming_edge, outgoing_edge) {
             (Some(a), Some(b)) if a != b => Some((
                 self.kt.edges[a].supporting_line,
                 self.kt.edges[b].supporting_line,
@@ -652,24 +687,22 @@ impl Propagator {
             Some((a, b)) => infinite_speed_type(a.normal, b.normal, a.weight, b.weight, ang),
             None => InfiniteSpeedType::None,
         };
-        let (pos_zero, velocity) = if inf != InfiniteSpeedType::None {
-            (pos, Point2::new(0.0, 0.0))
-        } else {
+        let (pos_zero, velocity) = if inf == InfiniteSpeedType::None {
             match sl_pair {
-                Some((a, b)) => {
-                    wavefront_vertex_motion(a, b, pos, time, self.kt.infinite_vertex.is_none())
-                }
+                Some((a, b)) => wavefront_vertex_motion(a, b, pos, time, self.kt.domain()),
                 None => (pos, Point2::new(0.0, 0.0)),
             }
+        } else {
+            (pos, Point2::new(0.0, 0.0))
         };
         let mut nv = WavefrontVertex::new_kinetic(pos_zero, velocity, time, inf);
         nv.pos_start = pos;
         nv.angle = ang;
-        nv.incident_edges = [ea_id, eb_id];
+        nv.incident_edges = [incoming_edge, outgoing_edge];
         let nvid = self.kt.vertices.insert(nv);
         // Far ends before the fan walk (C++: v is ea.vertex(1) and eb.vertex(0)).
-        let ea_far = ea_id.map(|e| self.kt.edges[e].endpoints[0]);
-        let eb_far = eb_id.map(|e| self.kt.edges[e].endpoints[1]);
+        let incoming_start = incoming_edge.map(|e| self.kt.edges[e].endpoints[0]);
+        let outgoing_end = outgoing_edge.map(|e| self.kt.edges[e].endpoints[1]);
         if let Some(vv) = self.kt.vertices.get_mut(va) {
             vv.next_vertex[0] = Some(nvid);
         }
@@ -681,49 +714,21 @@ impl Propagator {
             nv.prev_vertex[1] = Some(vb);
         }
 
-        self.rewrite_star_side(tid, ccw(edge_idx), false, nvid)?;
-        self.rewrite_star_side(tid, cw(edge_idx), true, nvid)?;
+        self.rewrite_star_side(tid, ccw(edge_idx), ccw, nvid)?;
+        self.rewrite_star_side(tid, cw(edge_idx), cw, nvid)?;
         // set_vertex may have written nvid into the wrong endpoint slot.
-        if let (Some(eid), Some(far)) = (ea_id, ea_far) {
+        if let (Some(eid), Some(far)) = (incoming_edge, incoming_start) {
             if let Some(e) = self.kt.edges.get_mut(eid) {
                 e.endpoints = [far, nvid];
             }
         }
-        if let (Some(eid), Some(far)) = (eb_id, eb_far) {
+        if let (Some(eid), Some(far)) = (outgoing_edge, outgoing_end) {
             if let Some(e) = self.kt.edges.get_mut(eid) {
                 e.endpoints = [nvid, far];
             }
         }
 
-        // Link neighbors across the dying triangle (excluding collapsed side).
-        if let (Some(na), Some(nb)) = (na_id, nb_id) {
-            let idx_a = self.kt.neighbor_side(na, tid);
-            let idx_b = self.kt.neighbor_side(nb, tid);
-            if let (Some(ia), Some(ib)) = (idx_a, idx_b) {
-                self.kt.set_neighbor(na, ia, Some(nb), ib);
-            }
-        } else if let Some(na) = na_id {
-            if let Some(ia) = self.kt.neighbor_side(na, tid) {
-                if let Some(tr) = self.kt.triangles.get_mut(na) {
-                    tr.neighbors[ia] = None;
-                    tr.invalidate_collapse();
-                }
-                if self.kt.triangles[na].live() {
-                    self.queue.needs_update(self.kt.triangles[na].tidx)?;
-                }
-            }
-        } else if let Some(nb) = nb_id {
-            if let Some(ib) = self.kt.neighbor_side(nb, tid) {
-                if let Some(tr) = self.kt.triangles.get_mut(nb) {
-                    tr.neighbors[ib] = None;
-                    tr.invalidate_collapse();
-                }
-                if self.kt.triangles[nb].live() {
-                    self.queue.needs_update(self.kt.triangles[nb].tidx)?;
-                }
-            }
-        }
-
+        self.reconnect_neighbors(tid, neighbor_a, neighbor_b)?;
         if let Some(eid) = collapsing_eid {
             if let Some(e) = self.kt.edges.get_mut(eid) {
                 e.dead = true;
@@ -734,6 +739,33 @@ impl Propagator {
         Ok(())
     }
 
+    fn reconnect_neighbors(
+        &mut self,
+        tid: TriangleId,
+        neighbor_a: Option<TriangleId>,
+        neighbor_b: Option<TriangleId>,
+    ) -> Result<(), SkeletonError> {
+        // Link neighbors across the dying triangle (excluding collapsed side).
+        if let (Some(na), Some(nb)) = (neighbor_a, neighbor_b) {
+            let idx_a = self.kt.neighbor_side(na, tid);
+            let idx_b = self.kt.neighbor_side(nb, tid);
+            if let (Some(ia), Some(ib)) = (idx_a, idx_b) {
+                self.kt.set_neighbor(na, ia, Some(nb), ib);
+            }
+        } else if let Some(na) = neighbor_a.or(neighbor_b) {
+            if let Some(ia) = self.kt.neighbor_side(na, tid) {
+                if let Some(tr) = self.kt.triangles.get_mut(na) {
+                    tr.neighbors[ia] = None;
+                    tr.invalidate_collapse();
+                }
+                if self.kt.triangles[na].live() {
+                    self.queue.needs_update(self.kt.triangles[na].tidx)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn handle_split_or_flip(
         &mut self,
         tid: TriangleId,
@@ -741,7 +773,7 @@ impl Propagator {
     ) -> Result<(), SkeletonError> {
         use crate::triangulation::kinetic::{ccw, cw};
 
-        let edge_idx = spec.relevant_edge as usize;
+        let edge_idx = spec.side();
         let time = spec.time;
         if self.kt.triangles[tid].is_unbounded
             || self.kt.triangles[tid]
@@ -753,9 +785,9 @@ impl Propagator {
         let (v, va, vb) = {
             let t = &self.kt.triangles[tid];
             (
-                t.vertices[edge_idx].unwrap(),
-                t.vertices[ccw(edge_idx)].unwrap(),
-                t.vertices[cw(edge_idx)].unwrap(),
+                t.vertex(edge_idx),
+                t.vertex(ccw(edge_idx)),
+                t.vertex(cw(edge_idx)),
             )
         };
         let (da, db, ab) = crate::triangulation::collapse::split_offsets(
@@ -765,15 +797,15 @@ impl Propagator {
             &self.kt.vertices[vb],
             time,
         );
-        let d_va = da.x.hypot(da.y);
-        let d_vb = db.x.hypot(db.y);
+        let distance_a = da.x.hypot(da.y);
+        let distance_b = db.x.hypot(db.y);
 
-        if d_va == 0.0 {
+        if distance_a == 0.0 {
             let refined = CollapseSpec::with_edge(
                 spec.component,
                 crate::event::CollapseType::SpokeCollapse,
                 time,
-                cw(edge_idx) as i8,
+                event_side(cw(edge_idx)),
             );
             if let Some(t) = self.kt.triangles.get_mut(tid) {
                 t.collapse_cache = Some(refined);
@@ -783,12 +815,12 @@ impl Propagator {
             self.queue.seed(self.kt.triangles[tid].tidx, refined);
             return Ok(());
         }
-        if d_vb == 0.0 {
+        if distance_b == 0.0 {
             let refined = CollapseSpec::with_edge(
                 spec.component,
                 crate::event::CollapseType::SpokeCollapse,
                 time,
-                ccw(edge_idx) as i8,
+                event_side(ccw(edge_idx)),
             );
             if let Some(t) = self.kt.triangles.get_mut(tid) {
                 t.collapse_cache = Some(refined);
@@ -798,17 +830,17 @@ impl Propagator {
         }
 
         if da.x * ab.x + da.y * ab.y < 0.0 || db.x * ab.x + db.y * ab.y > 0.0 {
-            let flip_edge = if d_va > d_vb {
+            let flip_edge = if distance_a > distance_b {
                 cw(edge_idx)
             } else {
                 ccw(edge_idx)
             };
-            let longest = d_va.max(d_vb);
+            let longest = distance_a.max(distance_b);
             let refined = CollapseSpec::with_edge_secondary(
                 spec.component,
                 crate::event::CollapseType::VertexMovesOverSpoke,
                 time,
-                flip_edge as i8,
+                event_side(flip_edge),
                 longest * longest,
             );
             if let Some(t) = self.kt.triangles.get_mut(tid) {
@@ -829,10 +861,10 @@ impl Propagator {
     ) -> Result<(), SkeletonError> {
         use crate::triangulation::kinetic::{ccw, cw};
 
-        let (v, eid, na_id, nb_id) = {
+        let (v, eid, neighbor_a, neighbor_b) = {
             let t = &self.kt.triangles[tid];
             (
-                t.vertices[edge_idx].unwrap(),
+                t.vertex(edge_idx),
                 t.wavefronts[edge_idx].ok_or_else(|| {
                     crate::error::PropagationError::TopologyInvariant {
                         detail: "split: missing constraint".into(),
@@ -868,53 +900,53 @@ impl Propagator {
             .edges
             .insert(WavefrontEdge::new([v, ep1], base_sl, face, source, bevel));
 
-        let (nva_id, nva_motion) = self.make_split_successor(pos, time, Some(nea), ea)?;
-        let (nvb_id, nvb_motion) = self.make_split_successor(pos, time, eb, Some(neb))?;
+        let (first_successor, first_motion) = self.make_split_successor(pos, time, Some(nea), ea);
+        let (second_successor, second_motion) = self.make_split_successor(pos, time, eb, Some(neb));
 
         if let Some(e0) = self.kt.vertices.get_mut(ep0) {
             e0.incident_edges[1] = Some(nea);
         }
         if let Some(e) = self.kt.edges.get_mut(nea) {
-            e.endpoints[1] = nva_id;
+            e.endpoints[1] = first_successor;
         }
         if let Some(e) = self.kt.edges.get_mut(neb) {
-            e.endpoints[0] = nvb_id;
+            e.endpoints[0] = second_successor;
         }
         if let Some(e1) = self.kt.vertices.get_mut(ep1) {
             e1.incident_edges[0] = Some(neb);
         }
 
         if let Some(vv) = self.kt.vertices.get_mut(v) {
-            vv.next_vertex[0] = Some(nvb_id);
-            vv.next_vertex[1] = Some(nva_id);
+            vv.next_vertex[0] = Some(second_successor);
+            vv.next_vertex[1] = Some(first_successor);
         }
-        if let Some(nva) = self.kt.vertices.get_mut(nva_id) {
-            nva.prev_vertex[0] = Some(nvb_id);
+        if let Some(nva) = self.kt.vertices.get_mut(first_successor) {
+            nva.prev_vertex[0] = Some(second_successor);
         }
-        if let Some(nvb) = self.kt.vertices.get_mut(nvb_id) {
-            nvb.prev_vertex[1] = Some(nva_id);
+        if let Some(nvb) = self.kt.vertices.get_mut(second_successor) {
+            nvb.prev_vertex[1] = Some(first_successor);
         }
 
         if let Some(tr) = self.kt.triangles.get_mut(tid) {
             tr.set_dying();
         }
 
-        self.rewrite_star_side(tid, edge_idx, true, nva_id)?;
-        self.rewrite_star_side(tid, edge_idx, false, nvb_id)?;
+        self.rewrite_star_side(tid, edge_idx, cw, first_successor)?;
+        self.rewrite_star_side(tid, edge_idx, ccw, second_successor)?;
 
-        if let Some(na) = na_id {
+        if let Some(na) = neighbor_a {
             if let Some(i) = self.kt.neighbor_side(na, tid) {
                 self.kt.set_wavefront(na, i, nea);
-                self.schedule_leftover_collapse(na, i, nva_id, nva_motion, pos, time)?;
+                self.schedule_leftover_collapse(na, i, first_successor, first_motion, pos, time)?;
                 if self.kt.triangles[na].live() {
                     self.queue.needs_update(self.kt.triangles[na].tidx)?;
                 }
             }
         }
-        if let Some(nb) = nb_id {
+        if let Some(nb) = neighbor_b {
             if let Some(i) = self.kt.neighbor_side(nb, tid) {
                 self.kt.set_wavefront(nb, i, neb);
-                self.schedule_leftover_collapse(nb, i, nvb_id, nvb_motion, pos, time)?;
+                self.schedule_leftover_collapse(nb, i, second_successor, second_motion, pos, time)?;
                 if self.kt.triangles[nb].live() {
                     self.queue.needs_update(self.kt.triangles[nb].tidx)?;
                 }
@@ -931,7 +963,7 @@ impl Propagator {
         time: f64,
         a: Option<crate::wavefront::edge::EdgeId>,
         b: Option<crate::wavefront::edge::EdgeId>,
-    ) -> Result<(VertexId, SuccessorMotion), SkeletonError> {
+    ) -> (VertexId, SuccessorMotion) {
         let mut vel = Point2::new(0.0, 0.0);
         let mut pos_zero = pos;
         let mut ang = crate::wavefront::vertex::AngleType::Acute;
@@ -943,8 +975,7 @@ impl Propagator {
             ang = vertex_angle_from_lines(sla, slb);
             inf = infinite_speed_type(sla.normal, slb.normal, sla.weight, slb.weight, ang);
             if inf == InfiniteSpeedType::None {
-                let (p0, v) =
-                    wavefront_vertex_motion(sla, slb, pos, time, self.kt.infinite_vertex.is_none());
+                let (p0, v) = wavefront_vertex_motion(sla, slb, pos, time, self.kt.domain());
                 pos_zero = p0;
                 vel = v;
                 motion = classify_successor_motion(sla, slb);
@@ -954,7 +985,7 @@ impl Propagator {
         nv.pos_start = pos;
         nv.angle = ang;
         nv.incident_edges = [a, b];
-        Ok((self.kt.vertices.insert(nv), motion))
+        (self.kt.vertices.insert(nv), motion)
     }
 
     /// C++'s second same-time event after a split: the leftover face dies now.
@@ -1025,7 +1056,7 @@ impl Propagator {
             component,
             CollapseType::ConstraintCollapse,
             time,
-            side as i8,
+            event_side(side),
         ));
         Ok(())
     }
@@ -1103,7 +1134,7 @@ impl Propagator {
         for i in 0..stopped.len() {
             for j in (i + 1)..stopped.len() {
                 if self.same_stop(stopped[i].1, stopped[j].1) {
-                    self.set_next_vertex(stopped[i].0, 1, stopped[j].0, false);
+                    self.set_next_vertex(stopped[i].0, 1, stopped[j].0, VertexLink::HeadToHead);
                 }
             }
         }
@@ -1118,10 +1149,14 @@ impl Propagator {
             }
             let (tstop, pstop, next) = {
                 let v = &self.kt.vertices[vid];
-                if !v.time_stop.is_some_and(|t| t.is_finite()) || v.pos_stop.is_none() {
+                if !v.time_stop.is_some_and(f64::is_finite) || v.pos_stop.is_none() {
                     continue;
                 }
-                (v.time_stop.unwrap(), v.pos_stop.unwrap(), v.next_vertex)
+                (
+                    v.time_stop.expect("a stopped vertex has a stop time"),
+                    v.pos_stop.expect("a stopped vertex has a position"),
+                    v.next_vertex,
+                )
             };
             match next {
                 [Some(a), None] => {
@@ -1203,20 +1238,20 @@ impl Propagator {
             nv.incident_edges = inc;
             let child = self.kt.vertices.insert(nv);
             let _ = self.kt.stop_vertex_at(child, time, w_start);
-            self.set_next_vertex(vid, 0, child, true);
-            self.set_next_vertex(child, 0, other, true);
+            self.set_next_vertex(vid, 0, child, VertexLink::HeadToTail);
+            self.set_next_vertex(child, 0, other, VertexLink::HeadToTail);
             break;
         }
     }
 
     /// C++ `WavefrontVertex::set_next_vertex`.
-    fn set_next_vertex(&mut self, v: VertexId, side: usize, next: VertexId, head_to_tail: bool) {
+    fn set_next_vertex(&mut self, v: VertexId, side: usize, next: VertexId, link: VertexLink) {
         if let Some(vv) = self.kt.vertices.get_mut(v) {
             if vv.next_vertex[side].is_none() {
                 vv.next_vertex[side] = Some(next);
             }
         }
-        if head_to_tail {
+        if matches!(link, VertexLink::HeadToTail) {
             if let Some(n) = self.kt.vertices.get_mut(next) {
                 if n.prev_vertex[side].is_none() {
                     n.prev_vertex[side] = Some(v);
@@ -1275,16 +1310,16 @@ impl Propagator {
                     || b.next_vertex[1] == Some(va)
             };
             if !already {
-                self.set_next_vertex(va, 1, vb, false);
+                self.set_next_vertex(va, 1, vb, VertexLink::HeadToHead);
             }
             return Ok(());
         }
         if a_deg && !b_deg {
             self.kt.stop_vertex_at(va, time, pb)?;
-            self.set_next_vertex(va, 1, vb, false);
+            self.set_next_vertex(va, 1, vb, VertexLink::HeadToHead);
         } else if b_deg && !a_deg {
             self.kt.stop_vertex_at(vb, time, pa)?;
-            self.set_next_vertex(vb, 1, va, false);
+            self.set_next_vertex(vb, 1, va, VertexLink::HeadToHead);
         }
         Ok(())
     }
@@ -1293,10 +1328,10 @@ impl Propagator {
         &mut self,
         start: TriangleId,
         v_idx: usize,
-        use_cw: bool,
+        turn: fn(usize) -> usize,
         new_v: VertexId,
     ) -> Result<(), SkeletonError> {
-        let mut cur = step_around(&self.kt, start, v_idx, use_cw);
+        let mut cur = step_around(&self.kt, start, v_idx, turn);
         let mut guard = 0;
         while let Some((id, idx)) = cur {
             guard += 1;
@@ -1308,22 +1343,20 @@ impl Propagator {
             }
             self.kt.set_vertex(id, idx, new_v);
             if self.kt.triangles[id].live() {
-                mark_modified(&mut self.kt, Some(&mut self.queue), id, false)?;
+                mark_modified(&mut self.kt, Some(&mut self.queue), id, QueueEnd::Back)?;
             }
-            cur = step_around(&self.kt, id, idx, use_cw);
+            cur = step_around(&self.kt, id, idx, turn);
         }
         Ok(())
     }
 
     fn handle_flip(&mut self, tid: TriangleId, spec: CollapseSpec) -> Result<(), SkeletonError> {
-        let side = spec.relevant_edge as usize;
-        let neighbor = self.kt.triangles[tid].neighbors[side];
-        if neighbor.is_none() {
+        let side = spec.side();
+        let Some(ntid) = self.kt.triangles[tid].neighbors[side] else {
             // Nothing to flip — degrade to kill if degenerate
             self.retire_face(tid)?;
             return Ok(());
-        }
-        let ntid = neighbor.unwrap();
+        };
         do_flip(&mut self.kt, Some(&mut self.queue), tid, side)?;
         self.mark_adjacent_update(tid)?;
         self.mark_adjacent_update(ntid)?;
@@ -1332,7 +1365,7 @@ impl Propagator {
 
     fn handle_inf_opposing(
         &mut self,
-        mut tid: TriangleId,
+        tid: TriangleId,
         spec: CollapseSpec,
     ) -> Result<(), SkeletonError> {
         use crate::triangulation::kinetic::{ccw, cw};
@@ -1347,7 +1380,7 @@ impl Propagator {
         if n_const == 3 {
             let mut p = None;
             for i in 0..3 {
-                let v = self.kt.triangles[tid].vertices[i].unwrap();
+                let v = self.kt.triangles[tid].vertex(i);
                 if self.kt.vertices[v].infinite_speed == InfiniteSpeedType::None {
                     self.kt.stop_vertex(v, time)?;
                     if p.is_none() {
@@ -1357,7 +1390,7 @@ impl Propagator {
             }
             if let Some(pos) = p {
                 for i in 0..3 {
-                    let v = self.kt.triangles[tid].vertices[i].unwrap();
+                    let v = self.kt.triangles[tid].vertex(i);
                     if self.kt.vertices[v].infinite_speed != InfiniteSpeedType::None {
                         self.kt.stop_vertex_at(v, time, pos)?;
                     }
@@ -1366,9 +1399,9 @@ impl Propagator {
             for s in 0..3 {
                 let (a, b) = {
                     let t = &self.kt.triangles[tid];
-                    (t.vertices[s].unwrap(), t.vertices[cw(s)].unwrap())
+                    (t.vertex(s), t.vertex(cw(s)))
                 };
-                self.set_next_vertex(a, 0, b, false);
+                self.set_next_vertex(a, 0, b, VertexLink::HeadToHead);
                 if let Some(eid) = self.kt.triangles[tid].wavefronts[s] {
                     if let Some(e) = self.kt.edges.get_mut(eid) {
                         e.dead = true;
@@ -1382,17 +1415,16 @@ impl Propagator {
         let Some(fast_idx) = (0..3).find(|&i| {
             self.kt.triangles[tid].vertices[i]
                 .and_then(|v| self.kt.vertices.get(v))
-                .map(|v| v.infinite_speed != InfiniteSpeedType::None)
-                .unwrap_or(false)
+                .is_some_and(|v| v.infinite_speed != InfiniteSpeedType::None)
         }) else {
             return self.retire_face(tid);
         };
 
-        let v_fast = self.kt.triangles[tid].vertices[fast_idx].unwrap();
+        let v_fast = self.kt.triangles[tid].vertex(fast_idx);
         if self.kt.infinite_vertex == Some(v_fast) {
             return self.retire_face(tid);
         }
-        let mut cur = most_around(&self.kt, tid, fast_idx, true);
+        let mut cur = most_around(&self.kt, tid, fast_idx, cw);
         let mut guard = 0;
         loop {
             guard += 1;
@@ -1413,36 +1445,44 @@ impl Propagator {
             };
             raw_flip(&mut self.kt, cur.0, nidx, nid)?;
             // C++ inf-opposing: do_raw_flip then modified(n) only.
-            mark_modified(&mut self.kt, Some(&mut self.queue), nid, false)?;
+            mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back)?;
             if let Some(i) = (0..3).find(|&i| self.kt.triangles[cur.0].vertices[i] == Some(v_fast))
             {
-                cur = most_around(&self.kt, cur.0, i, true);
+                cur = most_around(&self.kt, cur.0, i, cw);
             }
         }
 
-        tid = cur.0;
-        let vidx = cur.1;
-        let v = self.kt.triangles[tid].vertices[vidx].unwrap();
-        let v_cw = self.kt.triangles[tid].vertices[cw(vidx)].unwrap();
-        let v_ccw = self.kt.triangles[tid].vertices[ccw(vidx)].unwrap();
+        self.collapse_opposing_fan(cur.0, cur.1, time)
+    }
+
+    fn collapse_opposing_fan(
+        &mut self,
+        tid: TriangleId,
+        vidx: usize,
+        time: f64,
+    ) -> Result<(), SkeletonError> {
+        use crate::triangulation::kinetic::{ccw, cw};
+        let v = self.kt.triangles[tid].vertex(vidx);
+        let v_cw = self.kt.triangles[tid].vertex(cw(vidx));
+        let counterclockwise = self.kt.triangles[tid].vertex(ccw(vidx));
         let pos = self.kt.vertices[v].position_at(time);
         let pcw = self.kt.vertices[v_cw].position_at(time);
-        let pccw = self.kt.vertices[v_ccw].position_at(time);
+        let counter_position = self.kt.vertices[counterclockwise].position_at(time);
         let d_cw = pos.distance_to(pcw);
-        let d_ccw = pos.distance_to(pccw);
+        let counter_distance = pos.distance_to(counter_position);
 
         let (collapse, o) = if self.kt.vertices[v_cw].infinite_speed != InfiniteSpeedType::None {
-            (cw(vidx), v_ccw)
-        } else if self.kt.vertices[v_ccw].infinite_speed != InfiniteSpeedType::None {
+            (cw(vidx), counterclockwise)
+        } else if self.kt.vertices[counterclockwise].infinite_speed != InfiniteSpeedType::None {
             (ccw(vidx), v_cw)
-        } else if (d_cw - d_ccw).abs() <= 1e-12 * (1.0 + d_cw) {
+        } else if (d_cw - counter_distance).abs() <= 1e-12 * (1.0 + d_cw) {
             // Equal spokes: stop both, spoke-collapse the remaining neighbor.
             self.kt.stop_vertex(v_cw, time)?;
-            self.kt.stop_vertex(v_ccw, time)?;
+            self.kt.stop_vertex(counterclockwise, time)?;
             let p = self.kt.vertices[v_cw].pos_stop.unwrap_or(pcw);
             self.kt.stop_vertex_at(v, time, p)?;
-            self.set_next_vertex(v, 0, v_cw, false);
-            self.set_next_vertex(v, 1, v_ccw, false);
+            self.set_next_vertex(v, 0, v_cw, VertexLink::HeadToHead);
+            self.set_next_vertex(v, 1, counterclockwise, VertexLink::HeadToHead);
             for s in [cw(vidx), ccw(vidx)] {
                 if let Some(eid) = self.kt.triangles[tid].wavefronts[s] {
                     if let Some(e) = self.kt.edges.get_mut(eid) {
@@ -1466,10 +1506,10 @@ impl Propagator {
             }
             self.retire_face(tid)?;
             return Ok(());
-        } else if d_cw < d_ccw {
+        } else if d_cw < counter_distance {
             (ccw(vidx), v_cw)
         } else {
-            (cw(vidx), v_ccw)
+            (cw(vidx), counterclockwise)
         };
 
         self.kt.stop_vertex(o, time)?;
@@ -1477,7 +1517,12 @@ impl Propagator {
             .pos_stop
             .unwrap_or_else(|| self.kt.vertices[o].position_at(time));
         self.kt.stop_vertex_at(v, time, p)?;
-        self.set_next_vertex(v, if o == v_ccw { 1 } else { 0 }, o, false);
+        self.set_next_vertex(
+            v,
+            usize::from(o == counterclockwise),
+            o,
+            VertexLink::HeadToHead,
+        );
         self.collapse_side(tid, collapse, time)
     }
 
@@ -1487,11 +1532,10 @@ impl Propagator {
         tid: TriangleId,
         spec: CollapseSpec,
     ) -> Result<(), SkeletonError> {
-        use crate::geometry::orientation_sign;
         use crate::triangulation::kinetic::{ccw, cw};
 
         let time = spec.time;
-        let edge_idx = spec.relevant_edge as usize;
+        let edge_idx = spec.side();
         if edge_idx >= 3 {
             return Err(crate::error::PropagationError::TopologyInvariant {
                 detail: "weighted inf-fast: bad relevant_edge".into(),
@@ -1504,22 +1548,22 @@ impl Propagator {
                 detail: "weighted inf-fast: missing winning edge".into(),
             }
         })?;
-        let ccw_v = self.kt.triangles[tid].vertices[ccw(edge_idx)].ok_or_else(|| {
+        let counterclockwise = self.kt.triangles[tid].vertices[ccw(edge_idx)].ok_or_else(|| {
             crate::error::PropagationError::TopologyInvariant {
                 detail: "weighted inf-fast: missing ccw vertex".into(),
             }
         })?;
-        let cw_v = self.kt.triangles[tid].vertices[cw(edge_idx)].ok_or_else(|| {
+        let clockwise = self.kt.triangles[tid].vertices[cw(edge_idx)].ok_or_else(|| {
             crate::error::PropagationError::TopologyInvariant {
                 detail: "weighted inf-fast: missing cw vertex".into(),
             }
         })?;
 
         let (v_fast, winning_edge_idx_in_v, most_cw, idx_fast) =
-            if self.kt.vertices[ccw_v].infinite_speed == InfiniteSpeedType::Weighted {
-                (ccw_v, 1usize, tid, ccw(edge_idx))
+            if self.kt.vertices[counterclockwise].infinite_speed == InfiniteSpeedType::Weighted {
+                (counterclockwise, 1usize, tid, ccw(edge_idx))
             } else {
-                let v_fast = cw_v;
+                let v_fast = clockwise;
                 if self.kt.vertices[v_fast].incident_edges[0] != Some(winning_eid) {
                     return Err(crate::error::PropagationError::TopologyInvariant {
                         detail: "weighted inf-fast: winning not left edge of right vertex".into(),
@@ -1555,136 +1599,9 @@ impl Propagator {
                 }
             })?;
             raw_flip(&mut self.kt, most_cw, nidx, nid)?;
-            mark_modified(&mut self.kt, Some(&mut self.queue), nid, false)?;
+            mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back)?;
         } else {
-            // C++ delays some flips when orientation(pos_v0,pos_v1,pos_v2) is a
-            // RIGHT_TURN. Under f64 that delay can walk onto the far constraint
-            // (null neighbor). Peek before delaying: if the ccw neighbor already
-            // has the constraint on its ccw(v_fast) side, flip now instead.
-            let nidx_in_most_cw = ccw(idx_fast);
-            let mut flip_t = most_cw;
-            let mut flip_v = idx_fast;
-            let mut guard = 0;
-            loop {
-                guard += 1;
-                if guard > 10_000 {
-                    return Err(crate::error::PropagationError::TopologyInvariant {
-                        detail: "weighted inf-fast: spoke flip loop".into(),
-                    }
-                    .into());
-                }
-                if self.kt.triangles[most_cw].vertices[idx_fast] != Some(v_fast) {
-                    return Err(crate::error::PropagationError::TopologyInvariant {
-                        detail: "weighted inf-fast: most-cw lost v_fast".into(),
-                    }
-                    .into());
-                }
-                if self.kt.triangles[most_cw].wavefronts[nidx_in_most_cw].is_some() {
-                    break;
-                }
-
-                if self.kt.triangles[flip_t].vertices[flip_v] != Some(v_fast) {
-                    flip_v = (0..3)
-                        .find(|&i| self.kt.triangles[flip_t].vertices[i] == Some(v_fast))
-                        .ok_or_else(|| crate::error::PropagationError::TopologyInvariant {
-                            detail: "weighted inf-fast: flip_t lost v_fast".into(),
-                        })?;
-                }
-
-                let (pos_v0, pos_v1) = {
-                    let t = &self.kt.triangles[flip_t];
-                    let v0 = t.vertices[ccw(flip_v)].ok_or_else(|| {
-                        crate::error::PropagationError::TopologyInvariant {
-                            detail: "weighted inf-fast flip: missing ccw".into(),
-                        }
-                    })?;
-                    let v1 = t.vertices[cw(flip_v)].ok_or_else(|| {
-                        crate::error::PropagationError::TopologyInvariant {
-                            detail: "weighted inf-fast flip: missing cw".into(),
-                        }
-                    })?;
-                    (
-                        self.kt.vertices[v0].position_at(time),
-                        self.kt.vertices[v1].position_at(time),
-                    )
-                };
-
-                if flip_t != most_cw {
-                    let nidx = cw(flip_v);
-                    if let Some(nid) = self.kt.triangles[flip_t].neighbors[nidx] {
-                        let idx_in_n = self.kt.neighbor_side(nid, flip_t).ok_or_else(|| {
-                            crate::error::PropagationError::TopologyInvariant {
-                                detail: "weighted inf-fast: go-back backref".into(),
-                            }
-                        })?;
-                        let pos_v2 = {
-                            let v = self.kt.triangles[nid].vertices[idx_in_n].ok_or_else(|| {
-                                crate::error::PropagationError::TopologyInvariant {
-                                    detail: "weighted inf-fast: go-back vertex".into(),
-                                }
-                            })?;
-                            self.kt.vertices[v].position_at(time)
-                        };
-                        if orientation_sign(pos_v2, pos_v0, pos_v1) >= 0 {
-                            let Some(n) = step_around(&self.kt, flip_t, flip_v, true) else {
-                                return Err(crate::error::PropagationError::TopologyInvariant {
-                                    detail: "weighted inf-fast: go-back step".into(),
-                                }
-                                .into());
-                            };
-                            flip_t = n.0;
-                            flip_v = n.1;
-                            continue;
-                        }
-                    }
-                }
-
-                let nidx = ccw(flip_v);
-                let Some(nid) = self.kt.triangles[flip_t].neighbors[nidx] else {
-                    return Err(crate::error::PropagationError::TopologyInvariant {
-                        detail: "weighted inf-fast: flip neighbor".into(),
-                    }
-                    .into());
-                };
-                let idx_in_n = self.kt.neighbor_side(nid, flip_t).ok_or_else(|| {
-                    crate::error::PropagationError::TopologyInvariant {
-                        detail: "weighted inf-fast: flip backref".into(),
-                    }
-                })?;
-                let pos_v2 = {
-                    let v = self.kt.triangles[nid].vertices[idx_in_n].ok_or_else(|| {
-                        crate::error::PropagationError::TopologyInvariant {
-                            detail: "weighted inf-fast: flip opp vertex".into(),
-                        }
-                    })?;
-                    self.kt.vertices[v].position_at(time)
-                };
-                let delay = orientation_sign(pos_v0, pos_v1, pos_v2) < 0;
-                let delay_hits_constraint = delay && {
-                    let v_in_n =
-                        (0..3).find(|&i| self.kt.triangles[nid].vertices[i] == Some(v_fast));
-                    v_in_n.is_some_and(|i| self.kt.triangles[nid].wavefronts[ccw(i)].is_some())
-                };
-                if delay && !delay_hits_constraint {
-                    let Some(n) = step_around(&self.kt, flip_t, flip_v, false) else {
-                        return Err(crate::error::PropagationError::TopologyInvariant {
-                            detail: "weighted inf-fast: delay step".into(),
-                        }
-                        .into());
-                    };
-                    flip_t = n.0;
-                    flip_v = n.1;
-                } else {
-                    // Flip now: either orientation allows it, or delaying would
-                    // land on the far constraint (f64 vs C++ exact positions).
-                    raw_flip(&mut self.kt, flip_t, nidx, nid)?;
-                    mark_modified(&mut self.kt, Some(&mut self.queue), nid, false)?;
-                    // Constraint may now sit on flip_t rather than most_cw; restart
-                    // at most_cw so the exit check sees the migrated edge.
-                    flip_t = most_cw;
-                    flip_v = idx_fast;
-                }
-            }
+            self.flip_weighted_fan(most_cw, idx_fast, v_fast, time)?;
         }
 
         if self.kt.vertices[v_fast].incident_edges[winning_edge_idx_in_v] != Some(winning_eid) {
@@ -1705,17 +1622,17 @@ impl Propagator {
         }
         let o = self.kt.edges[losing_eid].endpoints[1 - winning_edge_idx_in_v];
 
-        if self.kt.vertices[o].infinite_speed != InfiniteSpeedType::None {
+        if self.kt.vertices[o].infinite_speed == InfiniteSpeedType::None {
+            self.kt.stop_vertex(o, time)?;
+        } else {
             let pos_start = self.kt.vertices[o].pos_start;
             self.kt.stop_vertex_at(o, time, pos_start)?;
-        } else {
-            self.kt.stop_vertex(o, time)?;
         }
         let p = self.kt.vertices[o]
             .pos_stop
             .unwrap_or_else(|| self.kt.vertices[o].position_at(time));
         self.kt.stop_vertex_at(v_fast, time, p)?;
-        self.set_next_vertex(v_fast, 1 - winning_edge_idx_in_v, o, false);
+        self.set_next_vertex(v_fast, 1 - winning_edge_idx_in_v, o, VertexLink::HeadToHead);
 
         let collapse = (0..3)
             .find(|&i| self.kt.triangles[most_cw].wavefronts[i] == Some(losing_eid))
@@ -1725,6 +1642,161 @@ impl Propagator {
         self.collapse_side(most_cw, collapse, time)
     }
 
+    fn spoke_positions(
+        &self,
+        flip_t: TriangleId,
+        flip_v: usize,
+        time: f64,
+    ) -> Result<(Point2, Point2), SkeletonError> {
+        use crate::triangulation::kinetic::{ccw, cw};
+        let t = &self.kt.triangles[flip_t];
+        let v0 = t.vertices[ccw(flip_v)].ok_or_else(|| {
+            crate::error::PropagationError::TopologyInvariant {
+                detail: "weighted inf-fast flip: missing ccw".into(),
+            }
+        })?;
+        let v1 = t.vertices[cw(flip_v)].ok_or_else(|| {
+            crate::error::PropagationError::TopologyInvariant {
+                detail: "weighted inf-fast flip: missing cw".into(),
+            }
+        })?;
+        Ok((
+            self.kt.vertices[v0].position_at(time),
+            self.kt.vertices[v1].position_at(time),
+        ))
+    }
+
+    fn opposite_position(
+        &self,
+        tid: TriangleId,
+        neighbor: TriangleId,
+        time: f64,
+        missing_side: &str,
+        missing_vertex: &str,
+    ) -> Result<Point2, SkeletonError> {
+        let side = self.kt.neighbor_side(neighbor, tid).ok_or_else(|| {
+            crate::error::PropagationError::TopologyInvariant {
+                detail: missing_side.into(),
+            }
+        })?;
+        let vertex = self.kt.triangles[neighbor].vertices[side].ok_or_else(|| {
+            crate::error::PropagationError::TopologyInvariant {
+                detail: missing_vertex.into(),
+            }
+        })?;
+        Ok(self.kt.vertices[vertex].position_at(time))
+    }
+
+    fn flip_weighted_fan(
+        &mut self,
+        most_cw: TriangleId,
+        idx_fast: usize,
+        v_fast: VertexId,
+        time: f64,
+    ) -> Result<(), SkeletonError> {
+        use crate::geometry::orientation_sign;
+        use crate::triangulation::kinetic::{ccw, cw};
+        // C++ delays some flips when orientation(pos_v0,pos_v1,pos_v2) is a
+        // RIGHT_TURN. Under f64 that delay can walk onto the far constraint
+        // (null neighbor). Peek before delaying: if the ccw neighbor already
+        // has the constraint on its ccw(v_fast) side, flip now instead.
+        let nidx_in_most_cw = ccw(idx_fast);
+        let mut flip_t = most_cw;
+        let mut flip_v = idx_fast;
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            if guard > 10_000 {
+                return Err(crate::error::PropagationError::TopologyInvariant {
+                    detail: "weighted inf-fast: spoke flip loop".into(),
+                }
+                .into());
+            }
+            if self.kt.triangles[most_cw].vertices[idx_fast] != Some(v_fast) {
+                return Err(crate::error::PropagationError::TopologyInvariant {
+                    detail: "weighted inf-fast: most-cw lost v_fast".into(),
+                }
+                .into());
+            }
+            if self.kt.triangles[most_cw].wavefronts[nidx_in_most_cw].is_some() {
+                break;
+            }
+
+            if self.kt.triangles[flip_t].vertices[flip_v] != Some(v_fast) {
+                flip_v = (0..3)
+                    .find(|&i| self.kt.triangles[flip_t].vertices[i] == Some(v_fast))
+                    .ok_or_else(|| crate::error::PropagationError::TopologyInvariant {
+                        detail: "weighted inf-fast: flip_t lost v_fast".into(),
+                    })?;
+            }
+
+            let (pos_v0, pos_v1) = self.spoke_positions(flip_t, flip_v, time)?;
+            if flip_t != most_cw {
+                let nidx = cw(flip_v);
+                if let Some(nid) = self.kt.triangles[flip_t].neighbors[nidx] {
+                    let pos_v2 = self.opposite_position(
+                        flip_t,
+                        nid,
+                        time,
+                        "weighted inf-fast: go-back backref",
+                        "weighted inf-fast: go-back vertex",
+                    )?;
+                    if orientation_sign(pos_v2, pos_v0, pos_v1) >= 0 {
+                        let Some(n) = step_around(&self.kt, flip_t, flip_v, cw) else {
+                            return Err(crate::error::PropagationError::TopologyInvariant {
+                                detail: "weighted inf-fast: go-back step".into(),
+                            }
+                            .into());
+                        };
+                        flip_t = n.0;
+                        flip_v = n.1;
+                        continue;
+                    }
+                }
+            }
+
+            let nidx = ccw(flip_v);
+            let Some(nid) = self.kt.triangles[flip_t].neighbors[nidx] else {
+                return Err(crate::error::PropagationError::TopologyInvariant {
+                    detail: "weighted inf-fast: flip neighbor".into(),
+                }
+                .into());
+            };
+            let pos_v2 = self.opposite_position(
+                flip_t,
+                nid,
+                time,
+                "weighted inf-fast: flip backref",
+                "weighted inf-fast: flip opp vertex",
+            )?;
+            let delay = orientation_sign(pos_v0, pos_v1, pos_v2) < 0;
+            let delay_hits_constraint = delay && {
+                let v_in_n = (0..3).find(|&i| self.kt.triangles[nid].vertices[i] == Some(v_fast));
+                v_in_n.is_some_and(|i| self.kt.triangles[nid].wavefronts[ccw(i)].is_some())
+            };
+            if delay && !delay_hits_constraint {
+                let Some(n) = step_around(&self.kt, flip_t, flip_v, ccw) else {
+                    return Err(crate::error::PropagationError::TopologyInvariant {
+                        detail: "weighted inf-fast: delay step".into(),
+                    }
+                    .into());
+                };
+                flip_t = n.0;
+                flip_v = n.1;
+            } else {
+                // Flip now: either orientation allows it, or delaying would
+                // land on the far constraint (f64 vs C++ exact positions).
+                raw_flip(&mut self.kt, flip_t, nidx, nid)?;
+                mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back)?;
+                // Constraint may now sit on flip_t rather than most_cw; restart
+                // at most_cw so the exit check sees the migrated edge.
+                flip_t = most_cw;
+                flip_v = idx_fast;
+            }
+        }
+        Ok(())
+    }
+
     fn handle_ccw_leaves(
         &mut self,
         tid: TriangleId,
@@ -1732,7 +1804,7 @@ impl Propagator {
     ) -> Result<(), SkeletonError> {
         use crate::triangulation::kinetic::cw;
         // C++: flip the CW CH spoke, not relevant_edge (the infinite-vertex side).
-        let side = cw(spec.relevant_edge as usize);
+        let side = cw(spec.side());
         let Some(ntid) = self.kt.triangles[tid].neighbors[side] else {
             return Ok(());
         };
@@ -1817,7 +1889,7 @@ fn recompute_collapse(
 ) -> Result<CollapseSpec, crate::error::PropagationError> {
     let tid = kt.triangle_by_tidx(tidx).ok_or({
         crate::error::PropagationError::InconsistentEvent {
-            triangle: tidx as u64,
+            triangle: u64::from(tidx),
             time: now,
         }
     })?;
@@ -1825,7 +1897,7 @@ fn recompute_collapse(
         .triangles
         .get(tid)
         .ok_or(crate::error::PropagationError::InconsistentEvent {
-            triangle: tidx as u64,
+            triangle: u64::from(tidx),
             time: now,
         })?;
     if !t.live() {
@@ -1890,22 +1962,22 @@ fn move_constraints_to_neighbor(
         // Transfer wavefront: set on neighbor, clear on source, fix endpoints to n's side verts
         {
             let n = &kt.triangles[nid];
-            let v0 = n.vertices[ccw(nidx)].unwrap();
-            let v1 = n.vertices[cw(nidx)].unwrap();
+            let v0 = n.vertex(ccw(nidx));
+            let v1 = n.vertex(cw(nidx));
             if let Some(e) = kt.edges.get_mut(eid) {
                 e.endpoints = [v0, v1];
                 e.incident_triangle = Some(nid);
             }
         }
         {
-            let n = kt.triangles.get_mut(nid).unwrap();
+            let n = &mut kt.triangles[nid];
             n.wavefronts[nidx] = Some(eid);
             // C++ move_constraint_from keeps the neighbor pointer to dying t
             // so the later star walk can still step across this side.
             n.invalidate_collapse();
         }
         {
-            let t = kt.triangles.get_mut(tid).unwrap();
+            let t = &mut kt.triangles[tid];
             t.wavefronts[src_side] = None;
             t.invalidate_collapse();
         }
@@ -1919,6 +1991,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "The scale selector must return the exact configured threshold"
+    )]
     fn junction_eps_uses_extent_not_origin() {
         let unit = [Point2::new(-1.5, -0.95), Point2::new(0.2, 0.4)];
         let shifted = [

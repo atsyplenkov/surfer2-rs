@@ -7,85 +7,200 @@ use thiserror::Error;
 
 /// Invalid planar straight-line graph or polygon input.
 #[derive(Debug, Clone, PartialEq, Error)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum InputError {
+    /// The required input is empty or its arrays have inconsistent lengths.
     #[error("input is empty")]
     Empty,
 
+    /// A vertex coordinate is infinite or NaN.
     #[error("non-finite coordinate at vertex {index}")]
-    NonFiniteCoordinate { index: usize },
+    NonFiniteCoordinate {
+        /// Offending index.
+        index: usize,
+    },
 
+    /// An endpoint references a missing vertex.
     #[error("vertex index {index} out of range (vertex count {vertex_count})")]
-    VertexIndexOutOfRange { index: usize, vertex_count: usize },
+    VertexIndexOutOfRange {
+        /// Offending index.
+        index: usize,
+        /// Number of available vertices.
+        vertex_count: usize,
+    },
 
+    /// The endpoints of an edge coincide.
     #[error("edge {edge} is degenerate (zero length) between vertices {v0} and {v1}")]
-    ZeroLengthEdge { edge: usize, v0: usize, v1: usize },
+    ZeroLengthEdge {
+        /// Input edge index.
+        edge: usize,
+        /// First endpoint index.
+        v0: usize,
+        /// Second endpoint index.
+        v1: usize,
+    },
 
+    /// An edge speed is invalid.
     #[error("edge {edge} has non-positive weight {weight}")]
-    NonPositiveWeight { edge: usize, weight: f64 },
+    NonPositiveWeight {
+        /// Input edge index.
+        edge: usize,
+        /// Supplied wavefront speed.
+        weight: f64,
+    },
 
+    /// Adjacent ring vertices coincide.
     #[error("duplicate consecutive vertices in ring {ring} at offset {offset}")]
-    DuplicateConsecutiveVertices { ring: usize, offset: usize },
+    DuplicateConsecutiveVertices {
+        /// Ring index, starting with the exterior.
+        ring: usize,
+        /// Position within the ring.
+        offset: usize,
+    },
 
+    /// Two constraints intersect improperly.
     #[error("self-intersecting or improperly nested rings (edge {e0} vs {e1})")]
-    CrossingConstraints { e0: usize, e1: usize },
+    CrossingConstraints {
+        /// First constraint index.
+        e0: usize,
+        /// Second constraint index.
+        e1: usize,
+    },
 
+    /// A hole is not strictly inside the outer ring.
     #[error("hole {hole} is not strictly inside the exterior")]
-    HoleOutsideExterior { hole: usize },
+    HoleOutsideExterior {
+        /// Offending hole index.
+        hole: usize,
+    },
 
+    /// Two edges connect the same pair of vertices.
     #[error("duplicate input edge between vertices {v0} and {v1}")]
-    DuplicateEdge { v0: usize, v1: usize },
+    DuplicateEdge {
+        /// First endpoint index.
+        v0: usize,
+        /// Second endpoint index.
+        v1: usize,
+    },
 
+    /// A ring has fewer than three distinct vertices.
     #[error("ring {ring} has fewer than 3 distinct vertices")]
-    RingTooSmall { ring: usize },
+    RingTooSmall {
+        /// Ring index, starting with the exterior.
+        ring: usize,
+    },
 }
 
 /// Failures during constrained Delaunay construction or region labeling.
 #[derive(Debug, Clone, PartialEq, Error)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum TriangulationError {
+    /// The triangulator rejected a vertex.
     #[error("CDT vertex insertion failed at input vertex {index}")]
-    VertexInsertion { index: usize },
+    VertexInsertion {
+        /// Offending index.
+        index: usize,
+    },
 
+    /// The triangulation did not preserve an input edge.
     #[error("constraint for input edge {edge} was split or lost during CDT")]
-    ConstraintSplitOrLost { edge: usize },
+    ConstraintSplitOrLost {
+        /// Input edge index.
+        edge: usize,
+    },
 
+    /// The requested component does not exist.
     #[error("requested component {index} does not exist ({count} components)")]
-    ComponentOutOfRange { index: usize, count: usize },
+    ComponentOutOfRange {
+        /// Offending index.
+        index: usize,
+        /// Number of available components.
+        count: usize,
+    },
 
+    /// The triangulation could not be partitioned into regions.
     #[error("failed to classify planar regions")]
     RegionClassification,
 }
 
 /// Failures during kinetic propagation.
 #[derive(Debug, Clone, PartialEq, Error)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum PropagationError {
+    /// An event disagrees with its triangle's state.
     #[error("inconsistent event for triangle {triangle:?} at time {time}")]
-    InconsistentEvent { triangle: u64, time: f64 },
+    InconsistentEvent {
+        /// Affected triangle identifier.
+        triangle: u64,
+        /// Wavefront time.
+        time: f64,
+    },
 
+    /// Repeated events failed to advance the wavefront.
     #[error("non-advancing event loop detected (component {component}, time {time})")]
-    NonAdvancingLoop { component: usize, time: f64 },
+    NonAdvancingLoop {
+        /// Affected region.
+        component: usize,
+        /// Wavefront time.
+        time: f64,
+    },
 
+    /// The kinetic mesh violates a connectivity invariant.
     #[error("topology invariant violated: {detail}")]
-    TopologyInvariant { detail: String },
+    TopologyInvariant {
+        /// Description of the failure.
+        detail: String,
+    },
 }
 
 /// Failures while building or querying the skeleton DCEL / offsets.
 #[derive(Debug, Clone, PartialEq, Error)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "Existing callers can exhaustively match this public enum"
+)]
 pub enum SkeletonError {
+    /// Input validation failed.
     #[error(transparent)]
     Input(#[from] InputError),
 
+    /// Construction or labeling of the initial mesh failed.
     #[error(transparent)]
     Triangulation(#[from] TriangulationError),
 
+    /// Wavefront propagation failed.
     #[error(transparent)]
     Propagation(#[from] PropagationError),
 
+    /// The output cannot form a manifold subdivision.
     #[error("non-manifold topology while building DCEL: {detail}")]
-    NonManifoldTopology { detail: String },
+    NonManifoldTopology {
+        /// Description of the failure.
+        detail: String,
+    },
 
+    /// A face boundary could not be closed.
     #[error("incomplete DCEL face cycle: {detail}")]
-    IncompleteFaceCycle { detail: String },
+    IncompleteFaceCycle {
+        /// Description of the failure.
+        detail: String,
+    },
 
+    /// A contour could not be extracted at the requested time.
     #[error("offset construction failed at time {time}: {detail}")]
-    Offset { time: f64, detail: String },
+    Offset {
+        /// Wavefront time.
+        time: f64,
+        /// Description of the failure.
+        detail: String,
+    },
 }

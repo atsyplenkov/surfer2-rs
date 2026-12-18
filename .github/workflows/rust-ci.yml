@@ -48,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Check the lints
-        run: cargo clippy --tests --locked --verbose -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked --verbose -- -D warnings
 
   rustfmt:
     name: Formatting

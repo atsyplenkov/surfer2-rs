@@ -14,9 +14,62 @@ keywords = ["straight-skeleton", "geometry", "polygon", "offset"]
 categories = ["algorithms", "graphics", "mathematics"]
 exclude = ["fixtures/gis/*", "benches/data/*", ".scratch/*", "exa-results/*"]
 
-# Clippy runs with `-D warnings` in CI. These are the documented exceptions:
-# places where the port deliberately keeps upstream Surfer2's shape.
+# https://github.com/morganlinton/BeautifulRust/tree/main/lints
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
 [lints.clippy]
+# Groups first, at lower priority so the individual settings below win.
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Panics and error documentation.
+unwrap_used = "warn"
+expect_used = "allow"
+panic_in_result_fn = "warn"
+missing_panics_doc = "warn"
+missing_errors_doc = "warn"
+missing_assert_message = "warn"
+
+# Suppressions must explain themselves and expire when no longer needed.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+# Unsafe must be justified.
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+
+# API shape and evolution.
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+clone_on_ref_ptr = "warn"
+redundant_clone = "warn"
+rc_buffer = "warn"
+exhaustive_enums = "warn"
+
+# Idioms and debugging leftovers.
+string_add = "warn"
+wildcard_imports = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+# Casts that silently lose information.
+as_conversions = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+module_inception = "allow"
+enum_glob_use = "allow"
+
+# Port-specific exceptions to preserve the shape of upstream Surfer2.
 # `!(a > b)` on f64 is not `a <= b` when NaN is involved; upstream predicates
 # rely on this exact guard shape (see src/dcel/mod.rs, src/dcel/endpoints.rs,
 # src/triangulation/collapse.rs, src/triangulation/kinetic.rs).

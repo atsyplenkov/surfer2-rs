@@ -14,6 +14,74 @@ The exact oracle is used for lake10623 because the historical C++ double build
 completed propagation but crashed while constructing the final DCEL and wrote
 an empty OBJ. Oracle OBJ output was written with stream precision 17.
 
+## Projected basins (issue #1)
+
+`pl_basins-1.json` and `pl_basins-2.json` are features 1 and 2 of
+`pl_basins.gpkg` (EPSG:32637). Each array is one ring of unsigned IEEE-754
+binary64 `[x_bits, y_bits]` pairs. Only exact consecutive repeats and
+redundant closure were removed. The first feature has 2,900 + 4 + 4
+vertices, including one shared exterior vertex per hole. The second has
+3,358 vertices in one ring. Run `cargo test --release --locked --test gis basins`.
+
+Source SHA-256: ba2731ab17579290ecf9108c34dc31e8b0e8973eab651e00ddd94a7e3c8e02a6
+Feature 1 SHA-256: 486185b932322440f0a773496b67c80bc238e453c83253ae9a20d2e91631bf77
+Feature 2 SHA-256: 1923b3261f191ba581bfca71d9a244dcc08dd769143a2bbce2506743cdb4e77a
+
+The 12-vertex test retains source vertices 594–603, 1143 and 3151
+(zero-based); three closing connectors are synthetic. Its split and stop
+times are from the independent interval solves in issue #10, using original
+binary64 coordinates and enclosing the support lengths with integer square
+roots. The nine-vertex test is the reduction in issue #1, comment 6873800700.
+
+On `e666d42` the nine-vertex graph had two components and both original
+basins failed bounded-face validation. The speed cutoff stopped a finite
+intersection moving at about 19.8 million metres per unit time. Removing
+only the cutoff recovered the 51 m ridge but missed its stop by 0.82 m.
+Replacing all velocities with normal solves also changed weighted and
+unbounded cases. The repair uses direct motion for ill-conditioned pairs
+and bounded unit-speed sectors, and predicts collapses using differences
+relative to the common support. A small spoke need not vanish: its endpoints
+can pass one another. Rounding them separately or treating nearly equal
+side times as simultaneous can erase the intervening branch.
+
+For the nine-vertex and closing-tip references, solve the three equations
+`n_i dot (x - p_i) = t * length(n_i)` with inward edge normals, using
+the exact binary64 inputs converted to high-precision decimal. In basin 2
+the lines of edges 3300/3302/3303 meet at t=25.45933729972428798,
+before 3299/3300/3302 at t=25.45933729972429329. The surviving ridge
+therefore belongs to 3300/3303. Connectivity alone missed this distinction.
+
+For a shared event, use the slower incident trajectory to reduce loss from
+`origin + time * velocity`. Even then, rounding two trajectories separately
+can put an event on the wrong side of an input corner's trace. The validated
+face identifies the interior side while that corner is active. If rounding
+reverses this orientation, use an adjacent binary64 coordinate only when
+it restores the strict sign and does not coincide with another node. This
+changes neither incidence nor stored traces. The tests check for proper
+crossings between exported arcs as well as against the polygon boundary.
+
+The original features returned 5,813 and 6,713 positive-length arcs,
+respectively, in debug and release. Separating the two interior sectors at
+each contact gives a tree for feature 1; identifying the shared time-zero
+coordinates gives cycle rank two. Feature 2 is a tree. The tests compare
+the transformed graphs after checking exact endpoint connectivity in each.
+
+Local full Criterion comparison: `cargo bench --locked --bench magadan`,
+pinned to one CPU, with both run orders. Times below are `e666d42` vs
+the repair including the DCEL optimizations.
+
+                    Baseline first       Repair first
+unit_square (us)     8.68 vs 8.07          9.44 vs 9.72
+lake9706 (ms)       18.15 vs 11.48        18.46 vs 13.26
+lake10623 (ms)     489.42 vs 101.70      492.54 vs 116.91
+
+The square varied with run order. In 16 additional pairs with alternating
+order (100 samples, one second per measurement), the median paired change
+was -1.2% (95% bootstrap interval -3.2% to +2.4%). The lake gains came
+primarily from avoiding repeated scans for face seeds and predecessors.
+Full skeleton dumps matched before and after the optimizations on both
+lakes, both basins and the river.
+
 ## Indigirka river (issue #2)
 
 `indi_pol-1.json` contains the single ring of `indi_pol.gpkg`, layer `indi_pol`

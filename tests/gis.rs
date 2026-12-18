@@ -1,5 +1,7 @@
 //! Magadan lake GIS acceptance (Milestone 7 gates).
 
+#[path = "gis/basins.rs"]
+mod basins;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -87,11 +89,23 @@ fn river_ring() -> Vec<[f64; 2]> {
 // Issue #2: a GIS consumer sees only the coordinates, not the DCEL node IDs.
 // These general-position rings have one leaf per corner and trivalent junctions.
 fn assert_river_tree(xy: &[[f64; 2]]) -> Skeleton {
-    use std::collections::{HashMap, HashSet};
-
     let sk = skeleton_graph(&Polygon::from_flat(xy, &[0]).unwrap());
+    let mut graph = connected_graph(&sk, xy);
+    assert_eq!(sk.segment_count() + 1, graph.len(), "expected a tree");
+    assert_eq!(sk.segment_count(), 2 * xy.len() - 3);
+    for corner in xy {
+        assert_eq!(graph.remove(&corner.map(f64::to_bits)).unwrap().len(), 1);
+    }
+    assert!(graph.values().all(|neighbors| neighbors.len() == 3));
+    sk
+}
+
+fn connected_graph(
+    sk: &Skeleton,
+    xy: &[[f64; 2]],
+) -> std::collections::HashMap<[u64; 2], Vec<[u64; 2]>> {
+    use std::collections::{HashMap, HashSet};
     let mut graph = HashMap::<_, Vec<_>>::new();
-    let mut edges = 0;
     for s in sk.finite_segments() {
         assert!(s.start.is_finite() && s.end.is_finite() && s.start != s.end);
         assert!(0.0 <= s.start_time && s.start_time <= s.end_time && s.end_time.is_finite());
@@ -99,7 +113,6 @@ fn assert_river_tree(xy: &[[f64; 2]]) -> Skeleton {
         let b = s.end.to_bits();
         graph.entry(a).or_default().push(b);
         graph.entry(b).or_default().push(a);
-        edges += 1;
     }
 
     let mut stack = vec![xy[0].map(f64::to_bits)];
@@ -110,13 +123,7 @@ fn assert_river_tree(xy: &[[f64; 2]]) -> Skeleton {
         }
     }
     assert_eq!(seen.len(), graph.len(), "disconnected coordinate graph");
-    assert_eq!(edges + 1, graph.len(), "expected a tree");
-    assert_eq!(edges, 2 * xy.len() - 3);
-    for corner in xy {
-        assert_eq!(graph.remove(&corner.map(f64::to_bits)).unwrap().len(), 1);
-    }
-    assert!(graph.values().all(|neighbors| neighbors.len() == 3));
-    sk
+    graph
 }
 
 #[test]

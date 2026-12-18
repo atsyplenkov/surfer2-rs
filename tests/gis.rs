@@ -146,6 +146,21 @@ fn river_triangles_share_one_incenter() {
     }
 }
 
+#[test]
+fn river_growing_edges_do_not_collapse_on_a_flip() {
+    let ring = river_ring();
+    let xy = [3651, 7746, 7747, 7748, 7749, 7751, 7753].map(|i| ring[i]);
+    let local = xy.map(|[x, y]| [x - xy[0][0], y - xy[0][1]]);
+    for points in [xy, local] {
+        let sk = assert_river_tree(&points);
+        // The flip at t=9.324 is not a junction. The two growing edges
+        // adjacent to corner 3 survive until well after the first collapse.
+        let corner = Point2::from_array(points[3]);
+        let trace = sk.finite_segments().find(|s| s.start == corner).unwrap();
+        assert!(trace.end_time > 27.0);
+    }
+}
+
 /// DCEL node IDs for edge identity; canonical finite-segment endpoints for
 /// position (also the coordinates exposed to GIS consumers).
 fn rust_graph(sk: &Skeleton) -> (Vec<Point2>, Vec<(usize, usize)>) {

@@ -138,7 +138,7 @@ fn collapse_bounded_constrained_2(
     }
     match specs.len() {
         0 => {
-            if signed_area_at(kt, t, time_now) < 0.0 {
+            if signed_area_at(kt, t, time_now) < 0.0 && !both_constraints_growing(kt, t, time_now) {
                 Ok(CollapseSpec::new(
                     t.component,
                     CollapseType::TriangleCollapse,
@@ -163,6 +163,20 @@ fn collapse_bounded_constrained_2(
             }
         }
     }
+}
+
+// After a flip, roundoff can reverse the orientation of a nearly collinear
+// triangle. Two forward, lengthening wavefront edges rule out a point collapse.
+fn both_constraints_growing(kt: &KineticTriangulation, t: &KineticTriangle, time: f64) -> bool {
+    t.wavefronts.iter().flatten().all(|&id| {
+        let edge = &kt.edges[id];
+        let [a, b] = edge.endpoints.map(|v| &kt.vertices[v]);
+        let (p, q) = (a.position_at(time), b.position_at(time));
+        let d = edge.supporting_line.direction;
+        let length = (q.x - p.x) * d.x + (q.y - p.y) * d.y;
+        let growth = (b.velocity.x - a.velocity.x) * d.x + (b.velocity.y - a.velocity.y) * d.y;
+        length > 0.0 && growth > 0.0
+    })
 }
 
 fn collapse_bounded_constrained_1(

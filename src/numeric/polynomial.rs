@@ -47,7 +47,7 @@ impl Poly2 {
                 }
             }
             2 => {
-                let roots = solve_quadratic_f64(self.c[2], self.c[1], self.c[0]);
+                let roots = solve_quadratic_f64(self.c[2], self.c[1], self.c[0], false);
                 if roots.count == 0 {
                     return None;
                 }
@@ -66,7 +66,7 @@ impl Poly2 {
 
     /// C++ `KineticTriangle::get_generic_collapse_time`: leading-sign rules for
     /// which root is a collapse (reject area-zero-and-increasing at `now`).
-    pub fn generic_collapse_time(self, now: f64) -> Option<f64> {
+    pub fn generic_collapse_time(self, now: f64, stable: bool) -> Option<f64> {
         match self.degree() {
             0 => {
                 if self.c[0] == 0.0 {
@@ -95,7 +95,7 @@ impl Poly2 {
                 }
             }
             2 => {
-                let roots = solve_quadratic_f64(self.c[2], self.c[1], self.c[0]);
+                let roots = solve_quadratic_f64(self.c[2], self.c[1], self.c[0], stable);
                 if roots.count == 0 {
                     return None;
                 }
@@ -129,7 +129,7 @@ pub struct QuadraticRoots {
 }
 
 /// Upstream `solve_quadratic`: radicand b²−4ac; ordered roots.
-pub fn solve_quadratic_f64(a: f64, b: f64, c: f64) -> QuadraticRoots {
+pub fn solve_quadratic_f64(a: f64, b: f64, c: f64, stable: bool) -> QuadraticRoots {
     // Expect degree 2: a != 0
     let rad = b * b - 4.0 * a * c;
     if rad < 0.0 {
@@ -141,9 +141,16 @@ pub fn solve_quadratic_f64(a: f64, b: f64, c: f64) -> QuadraticRoots {
         };
     }
     let sqrt_rad = rad.sqrt();
-    let two_a = 2.0 * a;
-    let mut r0 = (-b - sqrt_rad) / two_a;
-    let mut r1 = (-b + sqrt_rad) / two_a;
+    // A nearly linear area polynomial can lose the entire small root
+    // to cancellation, putting a flip before a constraint collapse. Use
+    // the product of the roots for bounded unit-speed spoke events only;
+    // other events retain the upstream double evaluation order.
+    let (mut r0, mut r1) = if stable && rad > 0.0 {
+        let q = -0.5 * (b + sqrt_rad.copysign(b));
+        (q / a, c / q)
+    } else {
+        ((-b - sqrt_rad) / (2.0 * a), (-b + sqrt_rad) / (2.0 * a))
+    };
     if r0 > r1 {
         std::mem::swap(&mut r0, &mut r1);
     }
@@ -237,7 +244,7 @@ mod tests {
     #[test]
     fn quadratic_roots_simple() {
         // t^2 - 1 = 0 → -1, 1
-        let r = solve_quadratic_f64(1.0, 0.0, -1.0);
+        let r = solve_quadratic_f64(1.0, 0.0, -1.0, false);
         assert_eq!(r.count, 2);
         assert!((r.x0 + 1.0).abs() < 1e-14);
         assert!((r.x1 - 1.0).abs() < 1e-14);

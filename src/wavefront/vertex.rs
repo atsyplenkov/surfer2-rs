@@ -100,10 +100,27 @@ impl WavefrontVertex {
         )
     }
 
-    /// Roundoff scale for initial unit-speed corners: the displacement
-    /// and the normal offsets enter the solve, not the coordinate origin.
-    pub(crate) fn relative_error(&self, other: &Self, t: f64) -> f64 {
-        8.0 * f64::EPSILON * (self.pos_zero.distance_to(other.pos_zero) + t)
+    /// Scale the roundoff of each relative-position component by its own
+    /// displacement and velocity terms. A large gap normal to a fast ridge
+    /// says nothing about the separation along it.
+    pub(crate) fn relative_error(&self, other: &Self, t: f64) -> Point2 {
+        let scale = |p: f64, q: f64, u: f64, v: f64| {
+            2.0 * f64::EPSILON * ((p - q).abs() + t * (u.abs() + v.abs()))
+        };
+        Point2::new(
+            scale(
+                self.pos_zero.x,
+                other.pos_zero.x,
+                self.velocity.x,
+                other.velocity.x,
+            ),
+            scale(
+                self.pos_zero.y,
+                other.pos_zero.y,
+                self.velocity.y,
+                other.velocity.y,
+            ),
+        )
     }
 
     pub fn stop(&mut self, t: f64, p: Point2) {

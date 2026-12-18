@@ -173,7 +173,7 @@ fn collapse_bounded_constrained_2(
                     let delta = a.relative_position(b, time);
                     let err = a.relative_error(b, time);
                     let along = delta.x * v.x + delta.y * v.y;
-                    if along.abs() > err * v.x.hypot(v.y) {
+                    if along.abs() > err.x * v.x.abs() + err.y * v.y.abs() {
                         let first = if along < 0. { cw(tip) } else { ccw(tip) };
                         return Ok(if specs[0].relevant_edge == first as i8 {
                             specs[0]
@@ -471,7 +471,8 @@ pub(crate) fn split_offsets(
     let relative = |other: &WavefrontVertex, p: Point2| {
         if v.is_initial && other.is_initial && kt.bounded_unit_speed() {
             let delta = v.relative_position(other, time);
-            if delta.x.abs().max(delta.y.abs()) <= v.relative_error(other, time) {
+            let err = v.relative_error(other, time);
+            if delta.x.abs() <= err.x && delta.y.abs() <= err.y {
                 return Point2::new(0.0, 0.0);
             }
             delta
@@ -583,7 +584,7 @@ fn generic_collapse_fast(
         vs[i] = [v.velocity.x, v.velocity.y];
     }
     let det = determinant_poly_f64(ps[0], vs[0], ps[1], vs[1], ps[2], vs[2]);
-    let Some(collapse_time) = det.generic_collapse_time(time_now) else {
+    let Some(collapse_time) = det.generic_collapse_time(time_now, kt.bounded_unit_speed()) else {
         return Ok(CollapseSpec::never(t.component));
     };
 
@@ -621,7 +622,7 @@ fn classify_at_time(
             // each other. Check the component perpendicular to relative
             // motion, independent of the rounding of the area root.
             let (a, b) = (vertices[ccw(s)], vertices[cw(s)]);
-            if a.is_initial && b.is_initial && kt.bounded_unit_speed() {
+            if kt.bounded_unit_speed() {
                 let dx = a.pos_zero.x - b.pos_zero.x;
                 let dy = a.pos_zero.y - b.pos_zero.y;
                 let vx = a.velocity.x - b.velocity.x;
@@ -827,7 +828,7 @@ fn generic_collapse_time_3(
         // Always-colinear CH triple: they are not leaving (C++ NEVER).
         return None;
     }
-    det.generic_collapse_time(time_now)
+    det.generic_collapse_time(time_now, false)
 }
 
 #[cfg(test)]

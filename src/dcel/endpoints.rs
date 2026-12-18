@@ -71,6 +71,21 @@ fn union_nearby_ends(uf: &mut EndpointUf, ends: &[(EndKey, Point2)], tolerance: 
         )
     };
 
+    // A single junction usually has three or four ends. Test the same
+    // neighbouring cells directly instead of building a spatial index.
+    if ends.len() <= 4 {
+        for (i, &(key, p)) in ends.iter().enumerate() {
+            let (x, y) = cell_of(p);
+            for &(other, q) in &ends[i + 1..] {
+                let (u, v) = cell_of(q);
+                if x.abs_diff(u) <= 1 && y.abs_diff(v) <= 1 && p.distance_to(q) <= tolerance {
+                    uf.union(key, other);
+                }
+            }
+        }
+        return;
+    }
+
     let mut bins: HashMap<(i64, i64), Vec<usize>> = sewing_map(ends.len());
     for (i, &(_, p)) in ends.iter().enumerate() {
         bins.entry(cell_of(p)).or_default().push(i);
@@ -492,8 +507,18 @@ mod tests {
                 uniq: 2,
             };
             let p = Point2::new(coordinate, coordinate);
-            union_nearby_ends(&mut uf, &[(a, p), (b, p)], 1e-9);
+            // Exercise the indexed path as well as a single junction.
+            let ends = [
+                (a, p),
+                (b, p),
+                (EndKey::Unique(3), p),
+                (EndKey::Unique(4), p),
+                (EndKey::Unique(5), p),
+            ];
+            union_nearby_ends(&mut uf, &ends[..2], 1e-9);
             assert!(uf.find(a) == uf.find(b));
+            union_nearby_ends(&mut uf, &ends, 1e-9);
+            assert!(uf.find(a) == uf.find(EndKey::Unique(5)));
         }
     }
 }

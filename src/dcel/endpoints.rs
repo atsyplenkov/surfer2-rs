@@ -7,8 +7,8 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::sewing_map;
-use crate::dcel::{Node, NodeId};
-use crate::geometry::Point2;
+use crate::dcel::{ArcGeometry, FaceId, HalfEdge, Node, NodeId};
+use crate::geometry::{orientation_sign, Point2};
 use crate::triangulation::kinetic::{ArcEnd, ArcRecord};
 use crate::triangulation::KineticTriangulation;
 use crate::wavefront::vertex::VertexId;
@@ -230,6 +230,85 @@ pub(super) fn ensure_node(
     });
     root_node.insert(r, id);
     NodeId(id)
+}
+
+/// While an input corner is moving, the rest of its face lies to the
+/// left of its directed halfedge. Rounding a nearby event to nearest can
+/// reverse that orientation. Choose the adjacent representable coordinate
+/// only if it restores the strict sign. Incidences and raw traces are fixed.
+pub(super) fn round_face_events(nodes: &mut [Node], edges: &mut [HalfEdge], unbounded: FaceId) {
+    let mut occupied = None;
+    for (i, base) in edges.iter().enumerate() {
+        if !base.is_input || base.face == unbounded {
+            continue;
+        }
+        for side in [base.prev, base.next] {
+            let bound = &edges[side.0 as usize];
+            let ArcGeometry::Segment(seg) = bound.geometry else {
+                continue;
+            };
+            let a = nodes[bound.origin.0 as usize].time;
+            let b = nodes[edges[bound.twin.0 as usize].origin.0 as usize].time;
+            if a.min(b) != 0.0 {
+                continue;
+            }
+            let mut j = base.next.0 as usize;
+            while j != i {
+                let edge = &edges[j];
+                j = edge.next.0 as usize;
+                let node = &nodes[edge.origin.0 as usize];
+                if node.time <= 0.0 || node.time >= a.max(b) {
+                    continue;
+                }
+                let ArcGeometry::Segment(original) = edge.geometry else {
+                    continue;
+                };
+                let p = original.start;
+                if node.point != Some(p) || orientation_sign(seg.start, seg.end, p) >= 0 {
+                    continue;
+                }
+                let x = adjacent(p.x, seg.start.y - seg.end.y);
+                let y = adjacent(p.y, seg.end.x - seg.start.x);
+                for q in [Point2::new(x, p.y), Point2::new(p.x, y)] {
+                    if q.is_finite() && orientation_sign(seg.start, seg.end, q) > 0 {
+                        // Never identify two distinct events by rounding.
+                        let points = occupied.get_or_insert_with(|| {
+                            let mut points = super::sewing_set(nodes.len());
+                            points
+                                .extend(nodes.iter().filter_map(|n| n.point.map(Point2::to_bits)));
+                            points
+                        });
+                        if points.insert(q.to_bits()) {
+                            nodes[edge.origin.0 as usize].point = Some(q);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if occupied.is_some() {
+        for i in 0..edges.len() {
+            let dest = edges[edges[i].twin.0 as usize].origin;
+            let edge = &mut edges[i];
+            if let ArcGeometry::Segment(s) = &mut edge.geometry {
+                s.start = nodes[edge.origin.0 as usize].point.unwrap();
+                s.end = nodes[dest.0 as usize].point.unwrap();
+            }
+        }
+    }
+}
+
+// f64::next_up / next_down are newer than the MSRV.
+fn adjacent(x: f64, direction: f64) -> f64 {
+    if x == 0.0 {
+        return f64::from_bits(1).copysign(direction);
+    }
+    if x.is_sign_positive() == direction.is_sign_positive() {
+        f64::from_bits(x.to_bits() + 1)
+    } else {
+        f64::from_bits(x.to_bits() - 1)
+    }
 }
 
 /// Split traced ridges through every `TraceAt` landing on the same vertex.

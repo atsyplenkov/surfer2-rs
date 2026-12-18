@@ -205,11 +205,16 @@ impl Skeleton {
 /// use surfer2::dcel::emit_skeleton;
 /// ```
 pub(crate) fn build_dcel(kt: &KineticTriangulation) -> Result<Skeleton, SkeletonError> {
-    let (sk, walk_failures) = emit_skeleton_with_diagnostics(kt)?;
+    let (mut sk, walk_failures) = emit_skeleton_with_diagnostics(kt)?;
     let unbounded = FaceId(sk.faces.len().saturating_sub(1) as u32);
     match validate_bounded_face_cycles(&sk.halfedges, &sk.faces, unbounded) {
         // Non-empty walk_failures here mean repair resolved them; validation passed.
-        Ok(()) => Ok(sk),
+        Ok(()) => {
+            if kt.bounded_unit_speed() {
+                endpoints::round_face_events(&mut sk.nodes, &mut sk.halfedges, unbounded);
+            }
+            Ok(sk)
+        }
         Err(SkeletonError::IncompleteFaceCycle { mut detail }) => {
             append_face_walk_failures(&mut detail, &walk_failures);
             Err(SkeletonError::IncompleteFaceCycle { detail })

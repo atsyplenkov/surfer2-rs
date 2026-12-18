@@ -59,14 +59,13 @@ Work in progress toward source-level behavioral compatibility with the upstream 
 
 | Polygon geometry (number of segments) | This crate (Rust) | Upstream Surfer2 (Cpp) | [lizelive/straight-skeleton](https://github.com/lizelive/straight-skeleton) (Rust) |
 |---|---|---|---:|
-| lake9706 (4372 segs) | **~17.6 ms** | ~81 ms (full process: GraphML in, OBJ out) | ~35.6 ms |
-| lake10623 (31330 segs) | **~0.47 s** | crashes while building the DCEL | ~1675 ms|
+| lake9706 (4372 segs) | **11.4 ms** | ~81 ms (full process: GraphML in, OBJ out) | ~35.6 ms |
+| lake10623 (31330 segs) | **118 ms** | crashes while building the DCEL | ~1675 ms |
 
-Timed on one host (Intel Core i7-10875H, 2026-08-23). Reproduce with:
+Criterion measured this crate's skeleton construction on an Intel Core i7-10875H on 2026-12-18, excluding file I/O. The other implementations' timings are from 2026-08-23 on the same host. To repeat the Rust measurements on Linux:
 
 ```bash
-cargo bench --bench magadan -- lake9706
-cargo bench --bench magadan -- lake10623
+taskset -c 3 cargo bench --locked --bench magadan -- --sample-size 20 --measurement-time 3 --warm-up-time 1
 ```
 
 ## License and Attribution
@@ -75,7 +74,7 @@ GPL-3.0-or-later, matching upstream Surfer2. See [`LICENSE`](LICENSE) and [`COPY
 
 ## Acknowledgements
 
-`surfer2-rs` builds on the original Surfer2 engine by Günther Eder, Martin Held, and Peter Palfrader and the method description published in Eder et al. ([2021](https://www.sciencedirect.com/science/article/pii/S092577212100016X)).
+`surfer2-rs` builds on the original Surfer2 engine by Günther Eder, Martin Held, and Peter Palfrader and the method description published in Eder et al. ([2021](https://doi.org/10.1016/j.comgeo.2021.101760)).
 
 This project has made heavy use of AI-assisted pair programming (both GPT-5.6-Sol and Grok-4.5/4.6 via Pi as of Aug 2026). It is highly doubtful that we would be able to put this together without AI help.
 

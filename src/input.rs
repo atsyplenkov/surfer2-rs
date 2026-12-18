@@ -226,17 +226,16 @@ fn from_rings(mut rings: Vec<Vec<Point2>>) -> Result<Polygon, InputError> {
     }
 
     validate_pslg(&vertices, &edges)?;
-    // Additional ring nesting checks: holes must lie inside exterior via
-    // point-in-polygon on their first vertex (strict for non-touching contract).
+    // At a point contact the shared corner is on both boundaries. Probe
+    // off the contact regardless of where either ring starts.
     if rings.len() > 1 {
         let exterior = &rings[0];
         for (hi, hole) in rings.iter().enumerate().skip(1) {
-            let probe = hole[0];
-            if !point_in_ring_odd_even(probe, exterior) {
-                return Err(InputError::HoleOutsideExterior { hole: hi - 1 });
-            }
-            // Hole must not contain exterior vertices (crude nesting sanity).
-            if point_in_ring_odd_even(exterior[0], hole) {
+            let inside = hole.iter().find(|p| !exterior.contains(p));
+            let outside = exterior.iter().find(|p| !hole.contains(p));
+            if !inside.is_some_and(|&p| point_in_ring_odd_even(p, exterior))
+                || !outside.is_some_and(|&p| !point_in_ring_odd_even(p, hole))
+            {
                 return Err(InputError::HoleOutsideExterior { hole: hi - 1 });
             }
         }

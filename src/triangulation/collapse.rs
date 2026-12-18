@@ -25,17 +25,15 @@ pub fn compute_collapse(
 
     // Infinite speed check
     let mut inf = InfiniteSpeedType::None;
-    for i in 0..3 {
-        if let Some(vid) = t.vertices[i] {
-            if let Some(v) = kt.vertices.get(vid) {
-                match v.infinite_speed {
-                    InfiniteSpeedType::Opposing => {
-                        inf = InfiniteSpeedType::Opposing;
-                        break;
-                    }
-                    InfiniteSpeedType::Weighted => inf = InfiniteSpeedType::Weighted,
-                    InfiniteSpeedType::None => {}
+    for &vid in t.vertices.iter().flatten() {
+        if let Some(v) = kt.vertices.get(vid) {
+            match v.infinite_speed {
+                InfiniteSpeedType::Opposing => {
+                    inf = InfiniteSpeedType::Opposing;
+                    break;
                 }
+                InfiniteSpeedType::Weighted => inf = InfiniteSpeedType::Weighted,
+                InfiniteSpeedType::None => {}
             }
         }
     }
@@ -50,8 +48,8 @@ pub fn compute_collapse(
         // Pick constrained edge with max weight
         let mut best_edge = -1i8;
         let mut best_w = f64::NEG_INFINITY;
-        for s in 0..3 {
-            if let Some(eid) = t.wavefronts[s] {
+        for (s, &edge) in t.wavefronts.iter().enumerate() {
+            if let Some(eid) = edge {
                 if let Some(e) = kt.edges.get(eid) {
                     let w = e.supporting_line.weight;
                     if w > best_w {

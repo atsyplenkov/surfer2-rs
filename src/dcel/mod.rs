@@ -298,8 +298,8 @@ fn emit_skeleton_with_diagnostics(
         if kt.infinite_vertex == Some(id) {
             continue;
         }
-        for side in 0..2 {
-            let Some(eid) = v.incident_edges[side] else {
+        for (side, &edge) in v.incident_edges.iter().enumerate() {
+            let Some(eid) = edge else {
                 continue;
             };
             let Some(e) = kt.edges.get(eid) else {

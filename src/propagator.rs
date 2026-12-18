@@ -1059,10 +1059,7 @@ impl Propagator {
         let left_face = {
             let child_v = &self.kt.vertices[child];
             let mut other = crate::triangulation::kinetic::UNBOUNDED_FACE;
-            for s in 0..2 {
-                let Some(oid) = child_v.incident_edges[s] else {
-                    continue;
-                };
+            for &oid in child_v.incident_edges.iter().flatten() {
                 if oid == eid {
                     continue;
                 }
@@ -1782,12 +1779,10 @@ impl Propagator {
 
     fn mark_adjacent_update(&mut self, tid: TriangleId) -> Result<(), SkeletonError> {
         let t = &self.kt.triangles[tid];
-        for s in 0..3 {
-            if let Some(nb) = t.neighbors[s] {
-                if let Some(n) = self.kt.triangles.get(nb) {
-                    if n.live() {
-                        self.queue.needs_update(n.tidx)?;
-                    }
+        for &nb in t.neighbors.iter().flatten() {
+            if let Some(n) = self.kt.triangles.get(nb) {
+                if n.live() {
+                    self.queue.needs_update(n.tidx)?;
                 }
             }
         }

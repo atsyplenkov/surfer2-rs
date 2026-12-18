@@ -292,8 +292,8 @@ pub fn refine_triangulation_initial(kt: &mut KineticTriangulation) -> Result<(),
             };
             let mut reflex_idx = None;
             let mut n_reflex = 0;
-            for i in 0..3 {
-                if let Some(vid) = t.vertices[i] {
+            for (i, &vertex) in t.vertices.iter().enumerate() {
+                if let Some(vid) = vertex {
                     if let Some(v) = kt.vertices.get(vid) {
                         if !v.is_convex_or_straight() {
                             n_reflex += 1;

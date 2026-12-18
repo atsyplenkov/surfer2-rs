@@ -89,13 +89,10 @@ pub(crate) fn initialize_kinetic(
             }
             if let Some(nb) = basic.neighbors[ti][s] {
                 if let Some(ntid) = tri_map[nb] {
-                    let mut side_b = 0;
-                    for s2 in 0..3 {
-                        if basic.neighbors[nb][s2] == Some(ti) {
-                            side_b = s2;
-                            break;
-                        }
-                    }
+                    let side_b = basic.neighbors[nb]
+                        .iter()
+                        .position(|&neighbor| neighbor == Some(ti))
+                        .unwrap_or(0);
                     kt.set_neighbor(tid, s, Some(ntid), side_b);
                 }
             }

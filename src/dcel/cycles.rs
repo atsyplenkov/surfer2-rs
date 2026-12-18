@@ -223,11 +223,9 @@ fn seed_vertex_for_face(kt: &KineticTriangulation, face: u32) -> Option<VertexId
         if kt.infinite_vertex == Some(id) {
             continue;
         }
-        for side in 0..2 {
-            if let Some(eid) = v.incident_edges[side] {
-                if kt.edges.get(eid).is_some_and(|e| e.skeleton_face == face) {
-                    return Some(id);
-                }
+        for &eid in v.incident_edges.iter().flatten() {
+            if kt.edges.get(eid).is_some_and(|e| e.skeleton_face == face) {
+                return Some(id);
             }
         }
     }

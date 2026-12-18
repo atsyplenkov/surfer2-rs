@@ -353,12 +353,10 @@ impl KineticTriangulation {
     /// Component of `v`'s incident kinetic triangle, or 0 if none.
     pub(crate) fn vertex_component(&self, v: VertexId) -> i32 {
         if let Some(vert) = self.vertices.get(v) {
-            for side in 0..2 {
-                if let Some(eid) = vert.incident_edges[side] {
-                    if let Some(tid) = self.edges.get(eid).and_then(|e| e.incident_triangle) {
-                        if let Some(t) = self.triangles.get(tid) {
-                            return t.component;
-                        }
+            for &eid in vert.incident_edges.iter().flatten() {
+                if let Some(tid) = self.edges.get(eid).and_then(|e| e.incident_triangle) {
+                    if let Some(t) = self.triangles.get(tid) {
+                        return t.component;
                     }
                 }
             }

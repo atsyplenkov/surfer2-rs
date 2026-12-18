@@ -5,7 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - Unreleased
+## [0.1.1] - 2026-12-18
+
+### Fixed
+
+- Fixed overflow and incomplete face cycles on large projected polygons, including holes that touch the exterior at a vertex ([#1](https://github.com/atsyplenkov/surfer2-rs/issues/1)).
+- `finite_segments()` now uses shared node coordinates for incident arcs, preventing gaps in exported river skeletons ([#2](https://github.com/atsyplenkov/surfer2-rs/issues/2)).
+- Preserved short ridges when fast-moving corners pass close to one another or distinct events round to the same time.
+
+### Performance
+
+- Reduced repeated searches when constructing skeleton faces on large polygons.
+
+## [0.1.0] - 2026-08-25
 
 ### Added
 

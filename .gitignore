@@ -4,4 +4,6 @@ fixtures/gis/*.gpkg
 
 # AI leftovers
 .scratch/
+.agents/
 exa-results/
+skills-lock.json

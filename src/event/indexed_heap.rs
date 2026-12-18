@@ -7,37 +7,28 @@
 
 use std::cmp::Ordering;
 
-/// Item stored in the heap; `idx` is maintained by the heap (-1 = absent).
+/// Only entries reachable through `by_payload` have a live heap position.
 #[derive(Debug, Clone)]
-pub struct HeapEntry<P> {
+pub(super) struct HeapEntry<P> {
     pub priority: P,
-    pub idx_in_heap: i32,
-    /// Payload index (e.g. triangle generation key as u64 bits, or dense tidx).
+    // At most one live entry per u32 payload, so positions also fit in u32.
+    idx_in_heap: u32,
+    /// Dense triangle index.
     pub payload: u32,
-}
-
-impl<P> HeapEntry<P> {
-    pub fn new(priority: P, payload: u32) -> Self {
-        Self {
-            priority,
-            idx_in_heap: -1,
-            payload,
-        }
-    }
 }
 
 /// Min-heap over entries addressed by dense payload indices via side map.
 #[derive(Debug, Clone)]
-pub struct IndexedHeap<P> {
+pub(super) struct IndexedHeap<P> {
     /// Heap array of entry indices into `entries`.
     heap: Vec<usize>,
     entries: Vec<HeapEntry<P>>,
-    /// payload → entry index (usize::MAX = none).
+    /// payload → entry index (`usize::MAX` = none).
     by_payload: Vec<usize>,
 }
 
 impl<P: Ord + Clone> IndexedHeap<P> {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             heap: Vec::new(),
             entries: Vec::new(),
@@ -45,7 +36,7 @@ impl<P: Ord + Clone> IndexedHeap<P> {
         }
     }
 
-    pub fn with_payload_capacity(n: usize) -> Self {
+    pub(super) fn with_payload_capacity(n: usize) -> Self {
         Self {
             heap: Vec::with_capacity(n),
             entries: Vec::with_capacity(n),
@@ -53,63 +44,52 @@ impl<P: Ord + Clone> IndexedHeap<P> {
         }
     }
 
-    pub fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.heap.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.heap.is_empty()
     }
 
-    pub fn ensure_payload_capacity(&mut self, n: usize) {
+    pub(super) fn ensure_payload_capacity(&mut self, n: usize) {
         if self.by_payload.len() < n {
             self.by_payload.resize(n, usize::MAX);
         }
     }
 
-    pub fn peak(&self) -> Option<&HeapEntry<P>> {
+    pub(super) fn peak(&self) -> Option<&HeapEntry<P>> {
         self.heap.first().map(|&i| &self.entries[i])
     }
 
-    pub fn push(&mut self, priority: P, payload: u32) {
-        self.ensure_payload_capacity(payload as usize + 1);
-        if self.by_payload[payload as usize] != usize::MAX {
-            // Update existing
-            let ei = self.by_payload[payload as usize];
+    pub(super) fn push(&mut self, priority: P, payload: u32) {
+        let slot = crate::index(payload);
+        self.ensure_payload_capacity(slot + 1);
+        let ei = self.by_payload[slot];
+        if ei != usize::MAX {
             self.entries[ei].priority = priority;
-            let idx = self.entries[ei].idx_in_heap;
-            if idx >= 0 {
-                self.fix_idx(idx as usize);
-            } else {
-                self.entries[ei].idx_in_heap = self.heap.len() as i32;
-                self.heap.push(ei);
-                self.sift_up(self.heap.len() - 1);
-            }
+            self.fix_idx(crate::index(self.entries[ei].idx_in_heap));
             return;
         }
         let ei = self.entries.len();
-        let mut entry = HeapEntry::new(priority, payload);
-        entry.idx_in_heap = self.heap.len() as i32;
-        self.entries.push(entry);
-        self.by_payload[payload as usize] = ei;
+        self.entries.push(HeapEntry {
+            priority,
+            idx_in_heap: crate::mesh_id(self.heap.len()),
+            payload,
+        });
+        self.by_payload[slot] = ei;
         self.heap.push(ei);
         self.sift_up(self.heap.len() - 1);
     }
 
-    pub fn remove_payload(&mut self, payload: u32) -> bool {
-        let Some(&ei) = self.by_payload.get(payload as usize) else {
+    pub(super) fn remove_payload(&mut self, payload: u32) -> bool {
+        let Some(&ei) = self.by_payload.get(crate::index(payload)) else {
             return false;
         };
         if ei == usize::MAX {
             return false;
         }
-        let idx = self.entries[ei].idx_in_heap;
-        if idx < 0 {
-            self.by_payload[payload as usize] = usize::MAX;
-            return false;
-        }
-        self.remove_at(idx as usize);
-        self.by_payload[payload as usize] = usize::MAX;
+        self.remove_at(crate::index(self.entries[ei].idx_in_heap));
         true
     }
 
@@ -119,12 +99,8 @@ impl<P: Ord + Clone> IndexedHeap<P> {
             return None;
         }
         let ei = self.heap[0];
-        let payload = self.entries[ei].payload;
         self.remove_at(0);
-        self.by_payload[payload as usize] = usize::MAX;
-        let mut e = self.entries[ei].clone();
-        e.idx_in_heap = -1;
-        Some(e)
+        Some(self.entries[ei].clone())
     }
 
     fn remove_at(&mut self, idx: usize) {
@@ -132,8 +108,8 @@ impl<P: Ord + Clone> IndexedHeap<P> {
         if idx != last {
             self.swap_idx(idx, last);
         }
-        let ei = self.heap.pop().unwrap();
-        self.entries[ei].idx_in_heap = -1;
+        let ei = self.heap.pop().expect("removal requires an occupied slot");
+        self.by_payload[crate::index(self.entries[ei].payload)] = usize::MAX;
         if idx < self.heap.len() {
             self.fix_idx(idx);
         }
@@ -202,8 +178,8 @@ impl<P: Ord + Clone> IndexedHeap<P> {
         self.heap.swap(a, b);
         let ea = self.heap[a];
         let eb = self.heap[b];
-        self.entries[ea].idx_in_heap = a as i32;
-        self.entries[eb].idx_in_heap = b as i32;
+        self.entries[ea].idx_in_heap = crate::mesh_id(a);
+        self.entries[eb].idx_in_heap = crate::mesh_id(b);
     }
 
     #[inline]
@@ -228,7 +204,7 @@ impl<P: Ord + Clone> IndexedHeap<P> {
             }
         }
         for (hi, &ei) in self.heap.iter().enumerate() {
-            if self.entries[ei].idx_in_heap != hi as i32 {
+            if crate::index(self.entries[ei].idx_in_heap) != hi {
                 return false;
             }
         }
@@ -248,12 +224,34 @@ mod tests {
     use crate::event::{CollapseSpec, CollapseType};
 
     #[test]
+    fn collapse_entries_fit_two_per_cache_line() {
+        let bytes = std::mem::size_of::<HeapEntry<CollapseSpec>>();
+        assert!(bytes <= 32, "collapse entry grew to {bytes} bytes");
+    }
+
+    #[test]
+    fn removed_payload_can_be_requeued_after_a_swap() {
+        let mut heap = IndexedHeap::new();
+        heap.push(1, 0);
+        heap.push(2, 1);
+        heap.push(3, 2);
+        assert!(heap.remove_payload(0));
+        assert!(!heap.remove_payload(0));
+        heap.push(0, 2);
+        heap.push(4, 0);
+        assert_eq!(heap.pop().map(|entry| entry.payload), Some(2));
+        assert_eq!(heap.pop().map(|entry| entry.payload), Some(1));
+        assert_eq!(heap.pop().map(|entry| entry.payload), Some(0));
+        assert!(heap.is_empty());
+    }
+
+    #[test]
     fn push_pop_sorted() {
         let mut h = IndexedHeap::new();
         for (i, t) in [3.0, 1.0, 2.0, 0.5].iter().enumerate() {
             h.push(
                 CollapseSpec::new(0, CollapseType::TriangleCollapse, *t),
-                i as u32,
+                crate::mesh_id(i),
             );
         }
         assert!(h.is_heap());

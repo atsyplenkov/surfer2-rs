@@ -31,9 +31,9 @@ pub(super) fn connect_face_cycles(
 
     // C++ `create_remaining_skeleton_dcel_one_face`: walk next_vertex /
     // prev_vertex from each initial vertex, skipping degenerates.
-    let mut walked_faces: HashSet<u32> = sewing_set(face_base.len());
+    let mut seeded_faces: HashSet<u32> = sewing_set(face_base.len());
     let mut walk_failures = Vec::new();
-    let mut seeds: Vec<(u32, VertexId)> = Vec::new();
+    let mut seeds = Vec::with_capacity(face_base.len());
     for (id, v) in &kt.vertices {
         if !v.is_initial || v.is_degenerate {
             continue;
@@ -47,11 +47,13 @@ pub(super) fn connect_face_cycles(
         let Some(edge) = kt.edges.get(e0) else {
             continue;
         };
-        seeds.push((edge.skeleton_face, id));
+        if seeded_faces.insert(edge.skeleton_face) {
+            seeds.push((edge.skeleton_face, id));
+        }
     }
     // face_base uses Fx hasher (deterministic bucket order, not SipHash-random).
     for &face in face_base.keys() {
-        if seeds.iter().any(|(f, _)| *f == face) {
+        if seeded_faces.contains(&face) {
             continue;
         }
         if let Some(start) = seed_vertex_for_face(kt, face) {
@@ -59,9 +61,6 @@ pub(super) fn connect_face_cycles(
         }
     }
     for (face, id) in seeds {
-        if !walked_faces.insert(face) {
-            continue;
-        }
         if let Err(e) = walk_one_face(
             kt,
             halfedges,
@@ -104,7 +103,7 @@ pub(super) fn connect_face_cycles(
         .map(|he| halfedges[he.twin.0 as usize].origin.0)
         .collect();
     pair_remaining_by_dest(halfedges, nodes, &dest);
-    splice_remaining_into_cycles(halfedges, unbounded, &dest);
+    splice_remaining_into_cycles(halfedges, unbounded, &dest, faces.len());
     attach_free_ends(halfedges, unbounded, &dest);
     // Skip rebuild / ∞-gap when the linear walk already closed every bounded
     // face with no dangling ends; otherwise keep today's repair constructors.
@@ -441,8 +440,14 @@ fn next_on_face(
 
 /// Insert leftover chains into an existing same-face cycle when their
 /// endpoint nodes match an existing link.
-fn splice_remaining_into_cycles(halfedges: &mut [HalfEdge], unbounded: FaceId, dest: &[u32]) {
+fn splice_remaining_into_cycles(
+    halfedges: &mut [HalfEdge],
+    unbounded: FaceId,
+    dest: &[u32],
+    face_count: usize,
+) {
     let n = halfedges.len();
+    let mut by_face = None;
     for start in 0..n {
         if halfedges[start].face == unbounded || halfedges[start].prev.0 != start as u32 {
             continue;
@@ -458,11 +463,19 @@ fn splice_remaining_into_cycles(halfedges: &mut [HalfEdge], unbounded: FaceId, d
         if halfedges[end].next.0 != end as u32 {
             continue;
         }
-        for pred in 0..n {
-            if halfedges[pred].face != halfedges[start].face
-                || halfedges[pred].next.0 == pred as u32
-                || dest[pred] != halfedges[start].origin.0
-            {
+        // Splicing changes links, never ownership. Index once, in the same
+        // order as the original scan, only if a chain needs a predecessor.
+        let candidates = by_face.get_or_insert_with(|| {
+            let mut buckets = vec![Vec::new(); face_count];
+            for (i, he) in halfedges.iter().enumerate() {
+                if he.face != unbounded {
+                    buckets[he.face.0 as usize].push(i);
+                }
+            }
+            buckets
+        });
+        for &pred in &candidates[halfedges[start].face.0 as usize] {
+            if halfedges[pred].next.0 == pred as u32 || dest[pred] != halfedges[start].origin.0 {
                 continue;
             }
             let succ = halfedges[pred].next.0 as usize;
@@ -914,17 +927,11 @@ fn pair_remaining_by_dest(halfedges: &mut [HalfEdge], nodes: &[Node], dest: &[u3
         leftover_face_node_buckets(halfedges, dest, |i| halfedges[i].next.0 == i as u32);
 
     // Fx hasher keeps key visit order deterministic across runs.
-    let keys: Vec<(u32, u32)> = outgoing.keys().copied().collect();
-    for key in keys {
-        let outs = match outgoing.get(&key) {
-            Some(v) if !v.is_empty() => v.clone(),
-            _ => continue,
+    for (key, outs) in &outgoing {
+        let Some(ins) = incoming.get(key) else {
+            continue;
         };
-        let ins = match incoming.get(&key) {
-            Some(v) if !v.is_empty() => v.clone(),
-            _ => continue,
-        };
-        let pairs = pair_at_vertex(halfedges, nodes, dest, key.1, &ins, &outs);
+        let pairs = pair_at_vertex(halfedges, nodes, dest, key.1, ins, outs);
         for (i, j) in pairs {
             if i == j {
                 continue;

@@ -88,6 +88,24 @@ impl WavefrontVertex {
         )
     }
 
+    pub(crate) fn speed_bound(&self) -> f64 {
+        self.velocity.x.abs().max(self.velocity.y.abs())
+    }
+
+    /// Compare moving corners before rounding their world coordinates.
+    pub(crate) fn relative_position(&self, other: &Self, t: f64) -> Point2 {
+        Point2::new(
+            (self.velocity.x - other.velocity.x).mul_add(t, self.pos_zero.x - other.pos_zero.x),
+            (self.velocity.y - other.velocity.y).mul_add(t, self.pos_zero.y - other.pos_zero.y),
+        )
+    }
+
+    /// Roundoff scale for initial unit-speed corners: the displacement
+    /// and the normal offsets enter the solve, not the coordinate origin.
+    pub(crate) fn relative_error(&self, other: &Self, t: f64) -> f64 {
+        8.0 * f64::EPSILON * (self.pos_zero.distance_to(other.pos_zero) + t)
+    }
+
     pub fn stop(&mut self, t: f64, p: Point2) {
         self.time_stop = Some(t);
         self.pos_stop = Some(p);
@@ -136,8 +154,7 @@ pub(crate) fn vertex_angle_from_lines(a: SupportingLine, b: SupportingLine) -> A
     let d0 = a.direction;
     let d1 = b.direction;
     let cross = d0.x * d1.y - d0.y * d1.x;
-    let scale = d0.x.hypot(d0.y) * d1.x.hypot(d1.y);
-    if scale == 0.0 || cross.abs() <= 1e-14 * scale {
+    if cross == 0.0 {
         return AngleType::Straight;
     }
     if cross > 0.0 {

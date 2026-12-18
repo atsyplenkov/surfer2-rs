@@ -6,15 +6,7 @@
 //! input is not this policy.
 
 use crate::event::CollapseType;
-use crate::geometry::Point2;
-use crate::wavefront::supporting_line::{intersect_lines, SupportingLine};
-
-/// |sin θ| below this makes the 2×2 supporting-line intersection
-/// condition ≥ 1e4. Angle test: wavefront weights do not change it.
-const LINE_SIN_DEGENERATE: f64 = 1e-4;
-/// Below this sine the lines do not define a usable intersection
-/// (treated as missing). Also an angle test, not a speed cap.
-const LINE_SIN_MISSING: f64 = 1e-6;
+use crate::wavefront::supporting_line::{SupportingLine, LINE_SIN_DEGENERATE};
 
 /// How a just-born split successor moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,11 +34,10 @@ pub enum LeftoverSchedule {
 
 /// Classify successor motion from the two supporting lines of the child.
 ///
-/// Geometry only: weights and the engine `1e6` velocity cap are not
-/// consulted. Well-conditioned pairs (`|sin θ| ≥ 1e-4`) are `Finite`.
+/// Well-conditioned pairs (`|sin θ| ≥ 1e-4`) are `Finite`.
 /// A finite (even huge) intersection of a poorly-conditioned pair is
-/// `Degenerate`. No intersection, or a non-finite one, follows the
-/// exact-parallel rule: same-direction `Finite`, opposing `NonIntersecting`.
+/// `Degenerate`. Only exact parallels use the same-direction `Finite`
+/// or opposing `NonIntersecting` rule.
 pub fn classify_successor_motion(a: SupportingLine, b: SupportingLine) -> SuccessorMotion {
     let la = a.direction.x.hypot(a.direction.y);
     let lb = b.direction.x.hypot(b.direction.y);
@@ -62,25 +53,12 @@ pub fn classify_successor_motion(a: SupportingLine, b: SupportingLine) -> Succes
         return SuccessorMotion::Finite;
     }
     let dot = a.direction.x * b.direction.x + a.direction.y * b.direction.y;
-    match uncapped_intersection_velocity(a, b) {
-        Some(vel) if vel.x == 0.0 && vel.y == 0.0 => SuccessorMotion::NonIntersecting,
-        Some(_) if sin_abs < LINE_SIN_MISSING && dot <= 0.0 => SuccessorMotion::NonIntersecting,
-        Some(_) => SuccessorMotion::Degenerate,
-        None if dot > 0.0 => SuccessorMotion::Finite,
-        None => SuccessorMotion::NonIntersecting,
-    }
-}
-
-/// Intersection velocity with no speed cap. `None` if the lines do not
-/// meet or the offset-1 intersection is non-finite.
-fn uncapped_intersection_velocity(a: SupportingLine, b: SupportingLine) -> Option<Point2> {
-    let p0 = intersect_lines(a.point, a.direction, b.point, b.direction)?;
-    let p1 = intersect_lines(a.point_at(1.0), a.direction, b.point_at(1.0), b.direction)?;
-    let vel = Point2::new(p1.x - p0.x, p1.y - p0.y);
-    if vel.x.is_finite() && vel.y.is_finite() {
-        Some(vel)
+    if det != 0.0 {
+        SuccessorMotion::Degenerate
+    } else if dot > 0.0 {
+        SuccessorMotion::Finite
     } else {
-        None
+        SuccessorMotion::NonIntersecting
     }
 }
 
@@ -119,6 +97,7 @@ pub fn leftover_resolve(
 mod tests {
     use super::*;
     use crate::geometry::Point2;
+    use crate::wavefront::supporting_line::intersection_velocity;
 
     fn line(u: [f64; 2], v: [f64; 2], weight: f64) -> SupportingLine {
         SupportingLine::from_segment(Point2::from_array(u), Point2::from_array(v), weight).unwrap()
@@ -187,9 +166,11 @@ mod tests {
             let b = line([1.0, 1.0], [0.0, 1.0 + 1e-7], w);
             assert_eq!(
                 classify_successor_motion(a, b),
-                SuccessorMotion::NonIntersecting,
-                "missing-intersection weight={w}"
+                SuccessorMotion::Degenerate,
+                "finite intersection weight={w}"
             );
+            let (_, velocity) = intersection_velocity(a, b, true).unwrap();
+            assert!((velocity.x / w + 2e7).abs() < 1.0);
         }
     }
 

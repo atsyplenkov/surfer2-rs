@@ -7,7 +7,8 @@ use crate::error::PropagationError;
 use crate::event::{CollapseSpec, CollapseType};
 use crate::geometry::Point2;
 use crate::triangulation::kinetic::{ccw, cw, KineticTriangle, KineticTriangulation};
-use crate::wavefront::supporting_line::SupportingLine;
+use crate::wavefront::edge::{compute_edge_collapse_f64, EdgeCollapseSpec, WavefrontEdge};
+use crate::wavefront::supporting_line::{intersect_lines, SupportingLine};
 use crate::wavefront::vertex::{InfiniteSpeedType, WavefrontVertex};
 
 pub fn compute_collapse(
@@ -98,16 +99,25 @@ pub fn compute_collapse(
         3 => {
             // C++ compute_collapse_bounded_constrained_3: 3-const is always
             // a triangle collapse (asserts all three edges collapse together).
-            let mut tmin = f64::INFINITY;
+            let mut time = time_now;
+            let mut best = -1.0;
             for s in 0..3 {
                 if let Some(tc) = constraint_collapse_time(kt, t, s, time_now) {
-                    tmin = tmin.min(tc);
+                    // The slow pair's time quotient can lose many digits.
+                    // Use the fastest closing side to evaluate the common root.
+                    let edge = &kt.edges[t.wavefronts[s].unwrap()];
+                    let [a, b] = edge.endpoints.map(|id| kt.vertices[id].velocity);
+                    let speed = (a.x - b.x).abs().max((a.y - b.y).abs());
+                    if tc.is_finite() && speed > best {
+                        best = speed;
+                        time = tc;
+                    }
                 }
             }
             Ok(CollapseSpec::new(
                 t.component,
                 CollapseType::TriangleCollapse,
-                if tmin.is_finite() { tmin } else { time_now },
+                time,
             ))
         }
         2 => collapse_bounded_constrained_2(kt, t, time_now),
@@ -151,6 +161,27 @@ fn collapse_bounded_constrained_2(
         1 => Ok(specs[0]),
         _ => {
             if (specs[0].time - specs[1].time).abs() <= 1e-15 * (1.0 + specs[0].time.abs()) {
+                // A fast tip can reach its two flanks less than one time
+                // ulp apart. If they miss each other, it reaches the
+                // nearer flank first; the other constraint survives.
+                let tip = t.wavefronts.iter().position(Option::is_none).unwrap();
+                let a = &kt.vertices[t.vertices[ccw(tip)].unwrap()];
+                let b = &kt.vertices[t.vertices[cw(tip)].unwrap()];
+                if a.is_initial && b.is_initial && kt.bounded_unit_speed() {
+                    let v = kt.vertices[t.vertices[tip].unwrap()].velocity;
+                    let time = specs[0].time;
+                    let delta = a.relative_position(b, time);
+                    let err = a.relative_error(b, time);
+                    let along = delta.x * v.x + delta.y * v.y;
+                    if along.abs() > err * v.x.hypot(v.y) {
+                        let first = if along < 0. { cw(tip) } else { ccw(tip) };
+                        return Ok(if specs[0].relevant_edge == first as i8 {
+                            specs[0]
+                        } else {
+                            specs[1]
+                        });
+                    }
+                }
                 Ok(CollapseSpec::new(
                     t.component,
                     CollapseType::TriangleCollapse,
@@ -171,12 +202,43 @@ fn both_constraints_growing(kt: &KineticTriangulation, t: &KineticTriangle, time
     t.wavefronts.iter().flatten().all(|&id| {
         let edge = &kt.edges[id];
         let [a, b] = edge.endpoints.map(|v| &kt.vertices[v]);
-        let (p, q) = (a.position_at(time), b.position_at(time));
+        let (p, q) = edge_origins(kt, edge);
         let d = edge.supporting_line.direction;
         let length = (q.x - p.x) * d.x + (q.y - p.y) * d.y;
         let growth = (b.velocity.x - a.velocity.x) * d.x + (b.velocity.y - a.velocity.y) * d.y;
-        length > 0.0 && growth > 0.0
+        growth > 0.0 && growth.mul_add(time, length) > 0.0
     })
+}
+
+fn edge_origins(kt: &KineticTriangulation, e: &WavefrontEdge) -> (Point2, Point2) {
+    let [a, b] = e.endpoints.map(|id| &kt.vertices[id]);
+    // Nearly equal endpoint velocities amplify cancellation in both
+    // differences of the time quotient. Reconstruct the two intersections
+    // relative to their common support before rounding to world coordinates.
+    if !(a.is_initial && b.is_initial) && kt.bounded_unit_speed() {
+        let line = e.supporting_line;
+        let origin = |v: &WavefrontVertex, side: usize| {
+            if v.is_initial {
+                return Some(Point2::new(
+                    v.pos_zero.x - line.point.x,
+                    v.pos_zero.y - line.point.y,
+                ));
+            }
+            let other = kt.edges[v.incident_edges[side]?].supporting_line;
+            let offset = Point2::new(other.point.x - line.point.x, other.point.y - line.point.y);
+            intersect_lines(Point2::new(0., 0.), line.direction, offset, other.direction)
+        };
+        if let (Some(p), Some(q)) = (origin(a, 0), origin(b, 1)) {
+            return (p, q);
+        }
+    }
+    (a.pos_zero, b.pos_zero)
+}
+
+fn edge_collapse(kt: &KineticTriangulation, e: &WavefrontEdge, now: f64) -> EdgeCollapseSpec {
+    let [a, b] = e.endpoints.map(|id| &kt.vertices[id]);
+    let (p, q) = edge_origins(kt, e);
+    compute_edge_collapse_f64(p, a.velocity, q, b.velocity, now)
 }
 
 fn collapse_bounded_constrained_1(
@@ -186,7 +248,6 @@ fn collapse_bounded_constrained_1(
 ) -> Result<CollapseSpec, PropagationError> {
     use crate::event::EdgeCollapseType;
     use crate::numeric::determinant_poly_f64;
-    use crate::wavefront::edge::compute_edge_collapse_f64;
 
     let c_idx = (0..3).find(|&s| t.wavefronts[s].is_some()).unwrap();
     let Some(eid) = t.wavefronts[c_idx] else {
@@ -216,9 +277,38 @@ fn collapse_bounded_constrained_1(
             c_idx as i8,
         ));
     }
-    // C++ WavefrontEdge::parallel_endpoints: ALWAYS or NEVER (collinear velocities).
-    let edge =
-        compute_edge_collapse_f64(v0.pos_zero, v0.velocity, v1.pos_zero, v1.velocity, time_now);
+    let edge = edge_collapse(kt, e, time_now);
+    // For a bounded unit-speed wavefront the area factors into edge
+    // length and height above the moving support. Compare their roots
+    // directly: the expanded quadratic can confuse a short edge collapse
+    // with an earlier hit on the extension of its supporting line.
+    let v = &kt.vertices[t.vertices[c_idx].unwrap()];
+    let line = e.supporting_line;
+    let approach =
+        line.weight - v.velocity.x * line.normal_unit.x - v.velocity.y * line.normal_unit.y;
+    if approach > 0.0 && kt.bounded_unit_speed() && edge.type_ != EdgeCollapseType::Always {
+        let hit = time_vertex_on_supporting_line(v, line);
+        if let Some(time) = hit.filter(|t| {
+            *t > time_now
+                && t.is_finite()
+                && (edge.type_ != EdgeCollapseType::Future || *t < edge.time)
+        }) {
+            return Ok(CollapseSpec::with_edge(
+                t.component,
+                CollapseType::SplitOrFlipRefine,
+                time,
+                c_idx as i8,
+            ));
+        }
+        if edge.type_ == EdgeCollapseType::Future {
+            return Ok(CollapseSpec::with_edge(
+                t.component,
+                CollapseType::ConstraintCollapse,
+                edge.time,
+                c_idx as i8,
+            ));
+        }
+    }
 
     let mut ps = [[0.0; 2]; 3];
     let mut vs = [[0.0; 2]; 3];
@@ -361,17 +451,41 @@ fn missed_on_segment_split(
     let Some(vb) = t.vertices[cw(c_idx)] else {
         return false;
     };
-    let pos = v.position_at(time_now);
-    let posa = kt.vertices[va].position_at(time_now);
-    let posb = kt.vertices[vb].position_at(time_now);
-    let abx = posb.x - posa.x;
-    let aby = posb.y - posa.y;
-    let ab2 = abx * abx + aby * aby;
-    if !(ab2 > 0.0) {
-        return false;
-    }
-    let tparam = ((pos.x - posa.x) * abx + (pos.y - posa.y) * aby) / ab2;
-    (0.0..=1.0).contains(&tparam)
+    let (da, db, ab) = split_offsets(kt, v, &kt.vertices[va], &kt.vertices[vb], time_now);
+    (ab.x != 0.0 || ab.y != 0.0)
+        && da.x * ab.x + da.y * ab.y >= 0.0
+        && db.x * ab.x + db.y * ab.y <= 0.0
+}
+
+/// Use the same endpoint test for late-hit prediction and split refinement.
+/// Two corners can meet within one world-coordinate ulp while a short
+/// edge between them still has a finite lifetime.
+pub(crate) fn split_offsets(
+    kt: &KineticTriangulation,
+    v: &WavefrontVertex,
+    a: &WavefrontVertex,
+    b: &WavefrontVertex,
+    time: f64,
+) -> (Point2, Point2, Point2) {
+    let pos = v.position_at(time);
+    let relative = |other: &WavefrontVertex, p: Point2| {
+        if v.is_initial && other.is_initial && kt.bounded_unit_speed() {
+            let delta = v.relative_position(other, time);
+            if delta.x.abs().max(delta.y.abs()) <= v.relative_error(other, time) {
+                return Point2::new(0.0, 0.0);
+            }
+            delta
+        } else {
+            Point2::new(pos.x - p.x, pos.y - p.y)
+        }
+    };
+    let pa = a.position_at(time);
+    let pb = b.position_at(time);
+    (
+        relative(a, pa),
+        relative(b, pb),
+        Point2::new(pb.x - pa.x, pb.y - pa.y),
+    )
 }
 
 fn split_or_flip_from_det(
@@ -408,13 +522,9 @@ fn constraint_collapse_time(
     now: f64,
 ) -> Option<f64> {
     use crate::event::EdgeCollapseType;
-    use crate::wavefront::edge::compute_edge_collapse_f64;
     let eid = t.wavefronts[side]?;
     let e = kt.edges.get(eid)?;
-    let v0 = kt.vertices.get(e.endpoints[0])?;
-    let v1 = kt.vertices.get(e.endpoints[1])?;
-    // Absolute formula uses pos_zero + velocity (linear motions).
-    let spec = compute_edge_collapse_f64(v0.pos_zero, v0.velocity, v1.pos_zero, v1.velocity, now);
+    let spec = edge_collapse(kt, e, now);
     match spec.type_ {
         EdgeCollapseType::Future | EdgeCollapseType::Always => Some(spec.time.max(now)),
         _ => None,
@@ -486,15 +596,20 @@ fn classify_at_time(
     t: &KineticTriangle,
     time: f64,
 ) -> Result<CollapseSpec, PropagationError> {
-    let mut pts = [Point2::new(0.0, 0.0); 3];
-    for (pt, vid) in pts.iter_mut().zip(t.vertices) {
-        *pt = kt.vertices[vid.unwrap()].position_at(time);
-    }
+    let vertices = t.vertices.map(|id| &kt.vertices[id.unwrap()]);
     let mut zero_edges = 0;
     let mut zero_side = 0;
     let mut lengths = [0.0; 3];
     for (s, length) in lengths.iter_mut().enumerate() {
-        *length = pts[ccw(s)].distance_to(pts[cw(s)]);
+        let (a, b) = (vertices[ccw(s)], vertices[cw(s)]);
+        // Even when two corners round to the same point the longer
+        // spoke determines which diagonal to flip.
+        *length = if kt.bounded_unit_speed() {
+            let d = a.relative_position(b, time);
+            d.x.hypot(d.y)
+        } else {
+            a.position_at(time).distance_to(b.position_at(time))
+        };
     }
     let max_l = lengths[0].max(lengths[1]).max(lengths[2]);
     // Fast kernel: det root is not exact; treat a collapsed spoke as zero
@@ -502,6 +617,20 @@ fn classify_at_time(
     let eps = 1e-9 * (1.0 + max_l);
     for (s, &length) in lengths.iter().enumerate() {
         if length <= eps {
+            // A short spoke is not a collapse if its endpoints miss
+            // each other. Check the component perpendicular to relative
+            // motion, independent of the rounding of the area root.
+            let (a, b) = (vertices[ccw(s)], vertices[cw(s)]);
+            if a.is_initial && b.is_initial && kt.bounded_unit_speed() {
+                let dx = a.pos_zero.x - b.pos_zero.x;
+                let dy = a.pos_zero.y - b.pos_zero.y;
+                let vx = a.velocity.x - b.velocity.x;
+                let vy = a.velocity.y - b.velocity.y;
+                let error = 8.0 * f64::EPSILON * (dx.abs() + dy.abs()) * (vx.abs() + vy.abs());
+                if (dx * vy - dy * vx).abs() > error {
+                    continue;
+                }
+            }
             zero_edges += 1;
             zero_side = s;
         }

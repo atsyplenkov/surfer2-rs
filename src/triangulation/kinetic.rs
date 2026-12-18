@@ -217,6 +217,10 @@ pub struct SkeletonFaceMeta {
 }
 
 impl KineticTriangulation {
+    pub(crate) fn bounded_unit_speed(&self) -> bool {
+        self.infinite_vertex.is_none() && !self.has_nonunit_weight
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

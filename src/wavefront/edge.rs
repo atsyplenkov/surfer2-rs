@@ -94,9 +94,8 @@ pub fn compute_edge_collapse_f64(
     }
 
     // LEFT_TURN: endpoints approach along the edge.
-    // time = d·d / ((v0-v1)·d) projected; use x unless vertical.
-    let edge_vertical = (p1.x - p0.x).abs() == 0.0 && (v0.x - v1.x).abs() == 0.0;
-    let (edge_delta, wfvs_delta) = if !edge_vertical {
+    // Project on the dominant component of relative motion.
+    let (edge_delta, wfvs_delta) = if (v0.x - v1.x).abs() >= (v0.y - v1.y).abs() {
         (p1.x - p0.x, v0.x - v1.x)
     } else {
         (p1.y - p0.y, v0.y - v1.y)

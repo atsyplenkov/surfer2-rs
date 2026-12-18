@@ -447,7 +447,8 @@ fn create_kinetic_vertices(
             let pos = kt.vertices[start_v].pos_zero;
             let sl_l = kt.edges[l].supporting_line;
             let sl_r = kt.edges[r].supporting_line;
-            let (_, vel) = wavefront_vertex_motion(sl_l, sl_r, pos, 0.0);
+            let (_, vel) =
+                wavefront_vertex_motion(sl_l, sl_r, pos, 0.0, kt.infinite_vertex.is_none());
             let ang = vertex_angle_from_lines(sl_l, sl_r);
             let mut nv = WavefrontVertex::new_kinetic(pos, vel, 0.0, InfiniteSpeedType::None);
             nv.angle = ang;
@@ -641,7 +642,8 @@ fn make_initial_kv(
         (Some(ea), Some(eb)) => {
             let sla = kt.edges[ea].supporting_line;
             let slb = kt.edges[eb].supporting_line;
-            let (_, vel) = wavefront_vertex_motion(sla, slb, pos, 0.0);
+            let (_, vel) =
+                wavefront_vertex_motion(sla, slb, pos, 0.0, kt.infinite_vertex.is_none());
             (vel, vertex_angle_from_lines(sla, slb))
         }
         _ => (

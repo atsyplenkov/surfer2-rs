@@ -311,6 +311,43 @@ impl Propagator {
         Ok(())
     }
 
+    // A fast successor can lose low bits evaluating p0 + t*v, even for
+    // a correctly rounded event time. Check the slowest trajectory against
+    // all three moving supports before using it as a common incidence.
+    fn triangle_meeting(&self, tid: TriangleId, time: f64) -> Option<VertexId> {
+        let tr = &self.kt.triangles[tid];
+        let [Some(a), Some(b), Some(c)] = tr.wavefronts else {
+            return None;
+        };
+        let verts = tr.vertices.map(Option::unwrap);
+        let speed = |id: VertexId| self.kt.vertices[id].speed_bound();
+        let slow = *verts
+            .iter()
+            .min_by(|&&i, &&j| speed(i).total_cmp(&speed(j)))?;
+        let p = self.kt.vertices[slow].position_at(time);
+        for id in [a, b, c] {
+            let edge = &self.kt.edges[id];
+            let line = edge.supporting_line;
+            let distance = line.orientation_point(p) / line.direction.x.hypot(line.direction.y);
+            let offset = time * line.weight;
+            let scale = p.x.abs() + p.y.abs() + line.point.x.abs() + line.point.y.abs() + offset;
+            if (distance - offset).abs() > 16.0 * f64::EPSILON * scale {
+                return None;
+            }
+        }
+        for id in verts {
+            let v = &self.kt.vertices[id];
+            let scale = v.pos_zero.x.abs() + v.pos_zero.y.abs() + time * speed(id);
+            if v.is_stopped()
+                || v.infinite_speed != InfiniteSpeedType::None
+                || v.position_at(time).distance_to(p) > 16.0 * f64::EPSILON * scale
+            {
+                return None;
+            }
+        }
+        Some(slow)
+    }
+
     fn handle_triangle_collapse(
         &mut self,
         tid: TriangleId,
@@ -329,10 +366,20 @@ impl Propagator {
                 .wavefronts
                 .iter()
                 .all(|edge| edge.is_some_and(|id| self.kt.edges[id].source_input_edge.is_some()));
+        let meeting = if !input_triangle && self.kt.infinite_vertex.is_none() {
+            self.triangle_meeting(tid, time)
+        } else {
+            None
+        };
         if let Some(tr) = self.kt.triangles.get_mut(tid) {
             tr.set_dying();
         }
-        for &v in &verts {
+        // The first trace supplies the node coordinate. Keep every raw
+        // kinetic stop for stored_segments().
+        for v in meeting
+            .into_iter()
+            .chain(verts.into_iter().filter(|v| Some(*v) != meeting))
+        {
             self.kt.stop_vertex(v, time)?;
         }
 
@@ -351,7 +398,7 @@ impl Propagator {
                 let pb = self.kt.vertices[b]
                     .pos_stop
                     .unwrap_or_else(|| self.kt.vertices[b].position_at(time));
-                if input_triangle || self.same_stop(pa, pb) {
+                if input_triangle || meeting.is_some() || self.same_stop(pa, pb) {
                     self.set_next_vertex(a, 0, b, false);
                 } else {
                     self.spawn_child_to_neighbor(a, time);
@@ -609,7 +656,9 @@ impl Propagator {
             (pos, Point2::new(0.0, 0.0))
         } else {
             match sl_pair {
-                Some((a, b)) => wavefront_vertex_motion(a, b, pos, time),
+                Some((a, b)) => {
+                    wavefront_vertex_motion(a, b, pos, time, self.kt.infinite_vertex.is_none())
+                }
                 None => (pos, Point2::new(0.0, 0.0)),
             }
         };
@@ -709,11 +758,15 @@ impl Propagator {
                 t.vertices[cw(edge_idx)].unwrap(),
             )
         };
-        let pos = self.kt.vertices[v].position_at(time);
-        let posa = self.kt.vertices[va].position_at(time);
-        let posb = self.kt.vertices[vb].position_at(time);
-        let d_va = pos.distance_to(posa);
-        let d_vb = pos.distance_to(posb);
+        let (da, db, ab) = crate::triangulation::collapse::split_offsets(
+            &self.kt,
+            &self.kt.vertices[v],
+            &self.kt.vertices[va],
+            &self.kt.vertices[vb],
+            time,
+        );
+        let d_va = da.x.hypot(da.y);
+        let d_vb = db.x.hypot(db.y);
 
         if d_va == 0.0 {
             let refined = CollapseSpec::with_edge(
@@ -744,17 +797,7 @@ impl Propagator {
             return Ok(());
         }
 
-        let abx = posb.x - posa.x;
-        let aby = posb.y - posa.y;
-        let apx = pos.x - posa.x;
-        let apy = pos.y - posa.y;
-        let ab2 = abx * abx + aby * aby;
-        let tparam = if ab2 > 0.0 {
-            (apx * abx + apy * aby) / ab2
-        } else {
-            0.5
-        };
-        if !(0.0..=1.0).contains(&tparam) {
+        if da.x * ab.x + da.y * ab.y < 0.0 || db.x * ab.x + db.y * ab.y > 0.0 {
             let flip_edge = if d_va > d_vb {
                 cw(edge_idx)
             } else {
@@ -900,7 +943,8 @@ impl Propagator {
             ang = vertex_angle_from_lines(sla, slb);
             inf = infinite_speed_type(sla.normal, slb.normal, sla.weight, slb.weight, ang);
             if inf == InfiniteSpeedType::None {
-                let (p0, v) = wavefront_vertex_motion(sla, slb, pos, time);
+                let (p0, v) =
+                    wavefront_vertex_motion(sla, slb, pos, time, self.kt.infinite_vertex.is_none());
                 pos_zero = p0;
                 vel = v;
                 motion = classify_successor_motion(sla, slb);
@@ -1196,8 +1240,17 @@ impl Propagator {
         vb: VertexId,
         time: f64,
     ) -> Result<(), SkeletonError> {
-        self.kt.stop_vertex(va, time)?;
-        self.kt.stop_vertex(vb, time)?;
+        // The slow trace loses less precision to cancellation at the
+        // shared stop. Emit it first without changing either raw trace.
+        let mut order = [va, vb];
+        if self.kt.bounded_unit_speed()
+            && self.kt.vertices[va].speed_bound() > self.kt.vertices[vb].speed_bound()
+        {
+            order.swap(0, 1);
+        }
+        for id in order {
+            self.kt.stop_vertex(id, time)?;
+        }
         let (pa, pb, a_deg, b_deg) = {
             let a = &self.kt.vertices[va];
             let b = &self.kt.vertices[vb];

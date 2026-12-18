@@ -14,6 +14,17 @@ The exact oracle is used for lake10623 because the historical C++ double build
 completed propagation but crashed while constructing the final DCEL and wrote
 an empty OBJ. Oracle OBJ output was written with stream precision 17.
 
+## Indigirka river (issue #2)
+
+`indi_pol-1.json` contains the single ring of `indi_pol.gpkg`, layer `indi_pol`
+(EPSG:32655), as pairs of unsigned IEEE-754 binary64 bit patterns. Only the
+exact consecutive repeat and redundant closing point were removed, leaving
+25,963 vertices in source order. The tests reconstruct the graph from exact
+exported coordinates, as a GIS client does, without a C++ oracle.
+
+Source SHA-256: aec36ed3026c3b53ff447927e08373ee6e4f579c83d71f04accc2015167ba928
+Extract SHA-256: 7a03ea26d3709a8d7fde2c44d53dba472245900651b117a26fafc2df3c0f49e0
+
 ## Rebuilding the C++ oracle binaries
 
 Set `SURFER2_CPP_SOURCE` to a checkout of cgalab/surfer2 at revision

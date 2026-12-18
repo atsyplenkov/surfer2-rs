@@ -77,6 +77,53 @@ fn cyclomatic(sk: &Skeleton, holes: usize) -> i64 {
     e - v + 1 - holes as i64
 }
 
+fn river_ring() -> Vec<[f64; 2]> {
+    let data = std::fs::read(gis_root().join("indi_pol-1.json")).unwrap();
+    let [ring]: [Vec<[u64; 2]>; 1] = serde_json::from_slice(&data).unwrap();
+    assert_eq!(ring.len(), 25_963);
+    ring.into_iter().map(|p| p.map(f64::from_bits)).collect()
+}
+
+// Issue #2: a GIS consumer sees only the coordinates, not the DCEL node IDs.
+// These general-position rings have one leaf per corner and trivalent junctions.
+fn assert_river_tree(xy: &[[f64; 2]]) -> Skeleton {
+    use std::collections::{HashMap, HashSet};
+
+    let sk = skeleton_graph(&Polygon::from_flat(xy, &[0]).unwrap());
+    let mut graph = HashMap::<_, Vec<_>>::new();
+    let mut edges = 0;
+    for s in sk.finite_segments() {
+        assert!(s.start.is_finite() && s.end.is_finite() && s.start != s.end);
+        assert!(0.0 <= s.start_time && s.start_time <= s.end_time && s.end_time.is_finite());
+        let a = s.start.to_bits();
+        let b = s.end.to_bits();
+        graph.entry(a).or_default().push(b);
+        graph.entry(b).or_default().push(a);
+        edges += 1;
+    }
+
+    let mut stack = vec![xy[0].map(f64::to_bits)];
+    let mut seen = HashSet::new();
+    while let Some(p) = stack.pop() {
+        if seen.insert(p) {
+            stack.extend(&graph[&p]);
+        }
+    }
+    assert_eq!(seen.len(), graph.len(), "disconnected coordinate graph");
+    assert_eq!(edges + 1, graph.len(), "expected a tree");
+    assert_eq!(edges, 2 * xy.len() - 3);
+    for corner in xy {
+        assert_eq!(graph.remove(&corner.map(f64::to_bits)).unwrap().len(), 1);
+    }
+    assert!(graph.values().all(|neighbors| neighbors.len() == 3));
+    sk
+}
+
+#[test]
+fn river_full_resolution_is_one_tree() {
+    assert_river_tree(&river_ring());
+}
+
 /// DCEL node IDs for edge identity; canonical finite-segment endpoints for
 /// position (also the coordinates exposed to GIS consumers).
 fn rust_graph(sk: &Skeleton) -> (Vec<Point2>, Vec<(usize, usize)>) {

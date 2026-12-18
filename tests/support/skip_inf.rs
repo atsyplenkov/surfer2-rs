@@ -44,13 +44,13 @@ fn edge_key(a: [f64; 3], b: [f64; 3]) -> (u64, u64, u64, u64, u64, u64) {
 fn nonzero_edge_faces(obj: &ObjSkeleton) -> HashMap<(u64, u64, u64, u64, u64, u64), Vec<usize>> {
     let mut edge_faces: HashMap<(u64, u64, u64, u64, u64, u64), Vec<usize>> = HashMap::new();
     for (fi, face) in obj.faces.iter().enumerate() {
-        let n = face.len();
-        if n < 2 {
+        let count = face.len();
+        if count < 2 {
             continue;
         }
-        for k in 0..n {
-            let i = face[k];
-            let j = face[(k + 1) % n];
+        for corner in 0..count {
+            let i = face[corner];
+            let j = face[(corner + 1) % count];
             let a = obj.vertices[i];
             let b = obj.vertices[j];
             if a[2] == 0.0 && b[2] == 0.0 {
@@ -59,7 +59,7 @@ fn nonzero_edge_faces(obj: &ObjSkeleton) -> HashMap<(u64, u64, u64, u64, u64, u6
             if !a[2].is_finite() || !b[2].is_finite() {
                 continue;
             }
-            if a[0] == b[0] && a[1] == b[1] {
+            if a[..2] == b[..2] {
                 continue;
             }
             edge_faces.entry(edge_key(a, b)).or_default().push(fi);
@@ -69,18 +69,18 @@ fn nonzero_edge_faces(obj: &ObjSkeleton) -> HashMap<(u64, u64, u64, u64, u64, u6
 }
 
 /// Skip-∞ chords: finite-nonzero face-cycle edges in exactly one OBJ face.
-pub fn structural_skip_inf_chords(obj: &ObjSkeleton) -> Vec<OracleSegment> {
+pub(crate) fn structural_skip_inf_chords(obj: &ObjSkeleton) -> Vec<OracleSegment> {
     let edge_faces = nonzero_edge_faces(obj);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for face in &obj.faces {
-        let n = face.len();
-        if n < 2 {
+        let count = face.len();
+        if count < 2 {
             continue;
         }
-        for k in 0..n {
-            let i = face[k];
-            let j = face[(k + 1) % n];
+        for corner in 0..count {
+            let i = face[corner];
+            let j = face[(corner + 1) % count];
             let a = obj.vertices[i];
             let b = obj.vertices[j];
             if a[2] == 0.0 && b[2] == 0.0 {
@@ -89,11 +89,11 @@ pub fn structural_skip_inf_chords(obj: &ObjSkeleton) -> Vec<OracleSegment> {
             if !a[2].is_finite() || !b[2].is_finite() {
                 continue;
             }
-            if a[0] == b[0] && a[1] == b[1] {
+            if a[..2] == b[..2] {
                 continue;
             }
             let key = edge_key(a, b);
-            if edge_faces.get(&key).map(|f| f.len()).unwrap_or(0) != 1 {
+            if edge_faces.get(&key).map_or(0, std::vec::Vec::len) != 1 {
                 continue;
             }
             if !seen.insert(key) {

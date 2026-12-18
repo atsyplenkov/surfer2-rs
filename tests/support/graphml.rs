@@ -1,4 +1,4 @@
-//! Dev-only GraphML reader for Surfer2 fixtures.
+//! Dev-only `GraphML` reader for Surfer2 fixtures.
 //!
 //! Upstream attributes (BGLGraph): `vertex-coordinate-x/y`, `edge-weight`.
 //! Additive weights are ignored. Handles `<edge …/>` and `<edge>…</edge>`.
@@ -13,19 +13,19 @@ use serde::{Deserialize, Serialize};
 use surfer2::{InputEdge, Point2, Pslg};
 
 #[derive(Debug, Clone)]
-pub struct GraphMlInput {
+pub(crate) struct GraphMlInput {
     pub vertices: Vec<Point2>,
     pub edges: Vec<InputEdge>,
     pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BitsRecord {
+pub(crate) struct BitsRecord {
     pub xy_bits: Vec<[u64; 2]>,
     pub edges: Vec<[u64; 3]>,
 }
 
-pub fn read_graphml_path(path: &Path) -> Result<GraphMlInput, String> {
+pub(crate) fn read_graphml_path(path: &Path) -> Result<GraphMlInput, String> {
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let mut input = read_graphml_bytes(&bytes)?;
     input.name = path
@@ -44,17 +44,17 @@ fn local_end(name: &[u8]) -> &[u8] {
 }
 
 fn attrs(e: &BytesStart<'_>) -> Result<BTreeMap<Vec<u8>, String>, String> {
-    let mut m = BTreeMap::new();
-    for a in e.attributes() {
-        let a = a.map_err(|err| err.to_string())?;
-        let k = a.key.local_name().as_ref().to_vec();
-        let v = match a.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
+    let mut attributes = BTreeMap::new();
+    for attribute in e.attributes() {
+        let attribute = attribute.map_err(|err| err.to_string())?;
+        let key = attribute.key.local_name().as_ref().to_vec();
+        let value = match attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
             Ok(c) => c.into_owned(),
-            Err(_) => String::from_utf8_lossy(&a.value).into_owned(),
+            Err(_) => String::from_utf8_lossy(&attribute.value).into_owned(),
         };
-        m.insert(k, v);
+        attributes.insert(key, value);
     }
-    Ok(m)
+    Ok(attributes)
 }
 
 fn handle_key(e: &BytesStart<'_>, key_names: &mut BTreeMap<String, String>) -> Result<(), String> {
@@ -67,7 +67,7 @@ fn handle_key(e: &BytesStart<'_>, key_names: &mut BTreeMap<String, String>) -> R
     Ok(())
 }
 
-pub fn read_graphml_bytes(bytes: &[u8]) -> Result<GraphMlInput, String> {
+pub(crate) fn read_graphml_bytes(bytes: &[u8]) -> Result<GraphMlInput, String> {
     let mut reader = Reader::from_reader(bytes);
     reader.config_mut().trim_text(true);
 
@@ -147,17 +147,7 @@ pub fn read_graphml_bytes(bytes: &[u8]) -> Result<GraphMlInput, String> {
                             .cloned()
                             .unwrap_or_else(|| data_key.clone());
                         if in_node {
-                            let entry = vertex_xy
-                                .get_mut(&current_node)
-                                .ok_or_else(|| format!("data for unknown node {current_node}"))?;
-                            let val: f64 = data_text
-                                .parse()
-                                .map_err(|err| format!("bad coordinate '{data_text}': {err}"))?;
-                            match attr.as_str() {
-                                "vertex-coordinate-x" | "x" => entry.0 = Some(val),
-                                "vertex-coordinate-y" | "y" => entry.1 = Some(val),
-                                _ => {}
-                            }
+                            record_coordinate(&mut vertex_xy, &current_node, &attr, &data_text)?;
                         } else if in_edge && matches!(attr.as_str(), "edge-weight" | "w") {
                             edge_weight = data_text.parse().unwrap_or(1.0);
                         }
@@ -177,9 +167,37 @@ pub fn read_graphml_bytes(bytes: &[u8]) -> Result<GraphMlInput, String> {
         buf.clear();
     }
 
+    resolve_graph(&vertex_order, &vertex_xy, edges)
+}
+
+fn record_coordinate(
+    vertex_xy: &mut BTreeMap<String, (Option<f64>, Option<f64>)>,
+    current_node: &str,
+    attr: &str,
+    data_text: &str,
+) -> Result<(), String> {
+    let entry = vertex_xy
+        .get_mut(current_node)
+        .ok_or_else(|| format!("data for unknown node {current_node}"))?;
+    let val: f64 = data_text
+        .parse()
+        .map_err(|err| format!("bad coordinate '{data_text}': {err}"))?;
+    match attr {
+        "vertex-coordinate-x" | "x" => entry.0 = Some(val),
+        "vertex-coordinate-y" | "y" => entry.1 = Some(val),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn resolve_graph(
+    vertex_order: &[String],
+    vertex_xy: &BTreeMap<String, (Option<f64>, Option<f64>)>,
+    edges: Vec<(String, String, f64)>,
+) -> Result<GraphMlInput, String> {
     let mut id_to_idx: BTreeMap<String, usize> = BTreeMap::new();
     let mut vertices = Vec::with_capacity(vertex_order.len());
-    for id in &vertex_order {
+    for id in vertex_order {
         let (x, y) = vertex_xy.get(id).copied().unwrap_or((None, None));
         let x = x.ok_or_else(|| format!("missing x for vertex {id}"))?;
         let y = y.ok_or_else(|| format!("missing y for vertex {id}"))?;
@@ -206,11 +224,11 @@ pub fn read_graphml_bytes(bytes: &[u8]) -> Result<GraphMlInput, String> {
 }
 
 impl GraphMlInput {
-    pub fn to_pslg(&self) -> Result<Pslg, surfer2::InputError> {
+    pub(crate) fn to_pslg(&self) -> Result<Pslg, surfer2::InputError> {
         Pslg::new(self.vertices.clone(), self.edges.clone())
     }
 
-    pub fn from_bits_record(bits: &BitsRecord, name: impl Into<String>) -> Self {
+    pub(crate) fn from_bits_record(bits: &BitsRecord, name: impl Into<String>) -> Self {
         let vertices: Vec<Point2> = bits
             .xy_bits
             .iter()
@@ -220,7 +238,13 @@ impl GraphMlInput {
         let edges: Vec<InputEdge> = bits
             .edges
             .iter()
-            .map(|e| InputEdge::new(e[0] as usize, e[1] as usize, f64::from_bits(e[2])))
+            .map(|e| {
+                InputEdge::new(
+                    usize::try_from(e[0]).expect("fixture index fits in usize"),
+                    usize::try_from(e[1]).expect("fixture index fits in usize"),
+                    f64::from_bits(e[2]),
+                )
+            })
             .collect();
         Self {
             vertices,
@@ -229,7 +253,7 @@ impl GraphMlInput {
         }
     }
 
-    pub fn to_bits_record(&self) -> BitsRecord {
+    pub(crate) fn to_bits_record(&self) -> BitsRecord {
         BitsRecord {
             xy_bits: self
                 .vertices
@@ -241,8 +265,8 @@ impl GraphMlInput {
                 .iter()
                 .map(|e| {
                     [
-                        e.vertices[0] as u64,
-                        e.vertices[1] as u64,
+                        u64::try_from(e.vertices[0]).expect("fixture indices fit in u64"),
+                        u64::try_from(e.vertices[1]).expect("fixture indices fit in u64"),
                         e.weight.to_bits(),
                     ]
                 })

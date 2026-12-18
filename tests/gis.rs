@@ -18,9 +18,10 @@ fn skeleton_graph(poly: &Polygon) -> Skeleton {
 }
 
 fn gis_root() -> PathBuf {
-    std::env::var_os("SURFER2_GIS_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/gis"))
+    std::env::var_os("SURFER2_GIS_DATA").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/gis"),
+        PathBuf::from,
+    )
 }
 
 fn load_geojson_polygon(path: &Path) -> Result<Polygon, String> {
@@ -74,29 +75,41 @@ fn parse_ring(v: &serde_json::Value) -> Result<Vec<[f64; 2]>, String> {
 }
 
 fn cyclomatic(sk: &Skeleton, holes: usize) -> i64 {
-    let e = sk.segment_count() as i64;
-    let v = sk.node_count() as i64;
-    e - v + 1 - holes as i64
+    let e = i64::try_from(sk.segment_count()).expect("fixture counts fit in i64");
+    let v = i64::try_from(sk.node_count()).expect("fixture counts fit in i64");
+    e - v + 1 - i64::try_from(holes).expect("fixture counts fit in i64")
 }
 
 fn river_ring() -> Vec<[f64; 2]> {
-    let data = std::fs::read(gis_root().join("indi_pol-1.json")).unwrap();
-    let [ring]: [Vec<[u64; 2]>; 1] = serde_json::from_slice(&data).unwrap();
-    assert_eq!(ring.len(), 25_963);
+    let data =
+        std::fs::read(gis_root().join("indi_pol-1.json")).expect("polygon fixture is readable");
+    let [ring]: [Vec<[u64; 2]>; 1] =
+        serde_json::from_slice(&data).expect("fixture stores coordinate bits by ring");
+    assert_eq!(ring.len(), 25_963, "fixture vertex count");
     ring.into_iter().map(|p| p.map(f64::from_bits)).collect()
 }
 
 // Issue #2: a GIS consumer sees only the coordinates, not the DCEL node IDs.
 // These general-position rings have one leaf per corner and trivalent junctions.
 fn assert_river_tree(xy: &[[f64; 2]]) -> Skeleton {
-    let sk = skeleton_graph(&Polygon::from_flat(xy, &[0]).unwrap());
+    let sk = skeleton_graph(&Polygon::from_flat(xy, &[0]).expect("valid polygon fixture"));
     let mut graph = connected_graph(&sk, xy);
     assert_eq!(sk.segment_count() + 1, graph.len(), "expected a tree");
-    assert_eq!(sk.segment_count(), 2 * xy.len() - 3);
+    assert_eq!(sk.segment_count(), 2 * xy.len() - 3, "tree edge count");
     for corner in xy {
-        assert_eq!(graph.remove(&corner.map(f64::to_bits)).unwrap().len(), 1);
+        assert_eq!(
+            graph
+                .remove(&corner.map(f64::to_bits))
+                .expect("each corner appears in the skeleton")
+                .len(),
+            1,
+            "corner {corner:?} must be a leaf"
+        );
     }
-    assert!(graph.values().all(|neighbors| neighbors.len() == 3));
+    assert!(
+        graph.values().all(|neighbors| neighbors.len() == 3),
+        "interior junctions must have degree three"
+    );
     sk
 }
 
@@ -107,8 +120,14 @@ fn connected_graph(
     use std::collections::{HashMap, HashSet};
     let mut graph = HashMap::<_, Vec<_>>::new();
     for s in sk.finite_segments() {
-        assert!(s.start.is_finite() && s.end.is_finite() && s.start != s.end);
-        assert!(0.0 <= s.start_time && s.start_time <= s.end_time && s.end_time.is_finite());
+        assert!(
+            s.start.is_finite() && s.end.is_finite() && s.start != s.end,
+            "invalid endpoints: {s:?}"
+        );
+        assert!(
+            0.0 <= s.start_time && s.start_time <= s.end_time && s.end_time.is_finite(),
+            "invalid trace times: {s:?}"
+        );
         let a = s.start.to_bits();
         let b = s.end.to_bits();
         graph.entry(a).or_default().push(b);
@@ -138,11 +157,11 @@ fn river_triangles_share_one_incenter() {
     for (indices, center) in [
         (
             [25862, 25914, 25916],
-            Point2::new(403487.56467829127, 7506524.448400595),
+            Point2::new(403_487.564_678_291_27, 7_506_524.448_400_595),
         ),
         (
             [25858, 25860, 25861],
-            Point2::new(402079.7055634473, 7507905.786783207),
+            Point2::new(402_079.705_563_447_3, 7_507_905.786_783_207),
         ),
     ] {
         let xy = indices.map(|i| ring[i]);
@@ -211,7 +230,8 @@ fn unit_square_interior_skeleton_smoke() {
     // oracle is vendored for this geometry yet (see fixtures/gis/README.txt
     // “Producing C++ offset oracles”); broader C++ conformance is
     // blocked-on-oracle-generation.
-    let poly = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0]).unwrap();
+    let poly = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0])
+        .expect("valid polygon fixture");
     let sk = interior_straight_skeleton(&poly).unwrap();
     assert_eq!(sk.segment_count(), 4);
     assert_eq!(sk.node_count(), 5);
@@ -231,12 +251,17 @@ fn unit_square_interior_skeleton_smoke() {
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "Offset time is copied directly from the request"
+)]
 fn offset_rejects_bad_time_and_does_not_panic() {
     // Provenance: documented public API contract — negative / non-finite times
     // reject; finite t ≥ 0 returns finite polylines tagged with that time. Not
     // derived from a C++ offset artifact (none vendored; see
     // fixtures/gis/README.txt “Producing C++ offset oracles”).
-    let poly = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0]).unwrap();
+    let poly = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0])
+        .expect("valid polygon fixture");
     let sk = interior_straight_skeleton(&poly).unwrap();
     assert!(sk.offset(-1.0).is_err());
     assert!(sk.offset(f64::NAN).is_err());
@@ -244,7 +269,7 @@ fn offset_rejects_bad_time_and_does_not_panic() {
     for t in [0.0, 0.25, 0.5, 1.0, 2.0] {
         let offs = sk.offset(t).expect("offset");
         for p in &offs {
-            assert!(p.time == t);
+            assert_eq!(p.time, t, "offset time");
             assert!(p.points.len() >= 2);
             assert!(p.points.iter().all(|q| q.is_finite()));
         }
@@ -325,24 +350,38 @@ fn assert_dcel_contract(sk: &Skeleton) {
     assert_eq!(n % 2, 0, "halfedges come in twin pairs");
     let unbounded = sk.faces().len().saturating_sub(1);
     for (i, he) in sk.halfedges().iter().enumerate() {
-        let twin = he.twin.0 as usize;
+        let twin = crate::support::index(he.twin.0);
         assert!(twin < n, "twin out of range at {i}");
         assert_eq!(
-            sk.halfedges()[twin].twin.0 as usize,
+            crate::support::index(sk.halfedges()[twin].twin.0),
             i,
             "twin reciprocity {i}"
         );
-        let next = he.next.0 as usize;
-        let prev = he.prev.0 as usize;
+        let next = crate::support::index(he.next.0);
+        let prev = crate::support::index(he.prev.0);
         assert!(next < n && prev < n, "next/prev out of range at {i}");
-        assert!((he.face.0 as usize) < sk.faces().len(), "face id {i}");
-        assert!((he.origin.0 as usize) < sk.nodes().len(), "origin id {i}");
-        if he.face.0 as usize == unbounded {
+        assert!(
+            crate::support::index(he.face.0) < sk.faces().len(),
+            "face id {i}"
+        );
+        assert!(
+            crate::support::index(he.origin.0) < sk.nodes().len(),
+            "origin id {i}"
+        );
+        if crate::support::index(he.face.0) == unbounded {
             continue;
         }
         assert_ne!(next, i, "bounded self-loop {i}");
-        assert_eq!(sk.halfedges()[next].prev.0 as usize, i, "next.prev {i}");
-        assert_eq!(sk.halfedges()[prev].next.0 as usize, i, "prev.next {i}");
+        assert_eq!(
+            crate::support::index(sk.halfedges()[next].prev.0),
+            i,
+            "next.prev {i}"
+        );
+        assert_eq!(
+            crate::support::index(sk.halfedges()[prev].next.0),
+            i,
+            "prev.next {i}"
+        );
         assert_eq!(sk.halfedges()[next].face.0, he.face.0, "next face {i}");
     }
     let mut claimed = vec![false; n];
@@ -351,35 +390,43 @@ fn assert_dcel_contract(sk: &Skeleton) {
             continue;
         }
         let Some(start) = face.halfedge else { continue };
-        let mut he = start.0 as usize;
+        let mut he = crate::support::index(start.0);
         let mut guard = 0;
         loop {
             guard += 1;
             assert!(guard <= n + 2, "face {fi} cycle");
-            assert_eq!(sk.halfedges()[he].face.0 as usize, fi, "face {fi} at {he}");
+            assert_eq!(
+                crate::support::index(sk.halfedges()[he].face.0),
+                fi,
+                "face {fi} at {he}"
+            );
             assert!(!claimed[he], "bounded halfedge {he} reached twice");
             claimed[he] = true;
-            he = sk.halfedges()[he].next.0 as usize;
-            if he == start.0 as usize {
+            he = crate::support::index(sk.halfedges()[he].next.0);
+            if he == crate::support::index(start.0) {
                 break;
             }
         }
     }
     for (i, he) in sk.halfedges().iter().enumerate() {
-        if he.face.0 as usize == unbounded {
+        if crate::support::index(he.face.0) == unbounded {
             continue;
         }
         assert!(claimed[i], "bounded halfedge {i} not reachable");
     }
     for s in sk.finite_segments() {
-        assert!(s.start_time <= s.end_time);
-        assert!(s.start.is_finite() && s.end.is_finite());
+        assert!(s.start_time <= s.end_time, "time runs backwards: {s:?}");
+        assert!(
+            s.start.is_finite() && s.end.is_finite(),
+            "nonfinite segment: {s:?}"
+        );
     }
 }
 
 #[test]
 fn dcel_contract_unit_square_and_hole() {
-    let sq = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0]).unwrap();
+    let sq = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0])
+        .expect("valid polygon fixture");
     assert_dcel_contract(&interior_straight_skeleton(&sq).unwrap());
     let hole = Polygon::new(
         vec![
@@ -524,7 +571,7 @@ fn graph_matcher_solves_independent_ambiguous_stars() {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     for g in 0..3 {
-        let o = Point2::new(g as f64 * 100.0, 0.0);
+        let o = Point2::new(f64::from(g) * 100.0, 0.0);
         let i = nodes.len();
         nodes.extend([o, o, o]);
         edges.push((i, i + 1));
@@ -661,7 +708,7 @@ fn lake10623_load_and_skeleton() {
     let (cpp, cpp_nodes, cpp_len) = obj_ends(&obj);
     assert_eq!(cpp.len(), 31330);
     assert_eq!(cpp_nodes.len(), 31130);
-    assert!((cpp_len - 1007737.3828873356).abs() < 1.0);
+    assert!((cpp_len - 1_007_737.382_887_335_6).abs() < 1.0);
 
     let poly = load_geojson_polygon(&gis_root().join("lake10623.json")).expect("load 10623");
     eprintln!(
@@ -684,7 +731,7 @@ fn lake10623_load_and_skeleton() {
     assert_eq!(rust_edges.len(), 31330);
     assert_eq!(rust_nodes.len(), 31130);
     assert!(
-        (rust_len - 1007737.3828873356).abs() < 1.0,
+        (rust_len - 1_007_737.382_887_335_6).abs() < 1.0,
         "rust len {rust_len} vs cpp {cpp_len}"
     );
     assert_eq!(cyclomatic(&sk, 201), 0);
@@ -740,7 +787,7 @@ fn lake10623_matches_cpp_exact_interior() {
     let (cpp, cpp_nodes, cpp_len) = obj_ends(&obj);
     assert_eq!(cpp.len(), 31330);
     assert_eq!(cpp_nodes.len(), 31130);
-    assert!((cpp_len - 1007737.3828873356).abs() < 1.0);
+    assert!((cpp_len - 1_007_737.382_887_335_6).abs() < 1.0);
 
     let poly = load_geojson_polygon(&gis_root().join("lake10623.json")).expect("load");
     let sk = skeleton_graph(&poly);
@@ -756,7 +803,7 @@ fn lake10623_matches_cpp_exact_interior() {
     assert_eq!(rust_nodes.len(), 31130);
     assert_eq!(cyclomatic(&sk, 201), 0);
     assert!(
-        (rust_len - 1007737.3828873356).abs() < 1.0,
+        (rust_len - 1_007_737.382_887_335_6).abs() < 1.0,
         "rust len {rust_len} vs cpp {cpp_len}"
     );
     let cpp_edges = edges_on_nodes(&cpp, &cpp_nodes, 1e-9).expect("cpp endpoints on unique-xy");

@@ -8,8 +8,9 @@ use surfer2::SkeletonSegment;
 const PROJECTED_ERROR: f64 = 2.0 * 5e10 * f64::EPSILON;
 
 fn basin(name: &str) -> (Vec<[f64; 2]>, Vec<usize>) {
-    let data = std::fs::read(gis_root().join(name)).unwrap();
-    let rings: Vec<Vec<[u64; 2]>> = serde_json::from_slice(&data).unwrap();
+    let data = std::fs::read(gis_root().join(name)).expect("basin fixture is readable");
+    let rings: Vec<Vec<[u64; 2]>> =
+        serde_json::from_slice(&data).expect("fixture stores coordinate bits by ring");
     let mut xy = Vec::new();
     let mut offsets = Vec::new();
     for ring in rings {
@@ -20,14 +21,23 @@ fn basin(name: &str) -> (Vec<[f64; 2]>, Vec<usize>) {
 }
 
 fn supports(sk: &Skeleton, s: SkeletonSegment) -> [usize; 2] {
-    let mut edges =
-        [s.left_face, s.right_face].map(|f| sk.faces()[f].source_input_edge.unwrap() as usize);
+    let mut edges = [s.left_face, s.right_face].map(|f| {
+        crate::support::index(
+            sk.faces()[f]
+                .source_input_edge
+                .expect("bounded fixture faces have a source edge"),
+        )
+    });
     edges.sort_unstable();
     edges
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "The exported segment must carry its node’s exact event time"
+)]
 fn check_basin(xy: &[[f64; 2]], offsets: &[usize]) -> Skeleton {
-    let polygon = Polygon::from_flat(xy, offsets).unwrap();
+    let polygon = Polygon::from_flat(xy, offsets).expect("valid polygon rings");
     let sk = skeleton_graph(&polygon);
     assert_dcel_contract(&sk);
     let graph = connected_graph(&sk, xy);
@@ -36,30 +46,49 @@ fn check_basin(xy: &[[f64; 2]], offsets: &[usize]) -> Skeleton {
         *corners.entry(p.map(f64::to_bits)).or_insert(0) += 1;
     }
     for (p, n) in &corners {
-        assert_eq!(graph[p].len(), *n);
+        assert_eq!(graph[p].len(), *n, "unexpected degree at {p:?}");
         if *n == 2 {
             // Each sector pairs an exterior edge with a hole edge.
             let mut used = HashSet::new();
             for s in sk.finite_segments().filter(|s| s.start.to_bits() == *p) {
                 let [outer, inner] = supports(&sk, s);
-                assert!(outer < offsets[1] && inner >= offsets[1]);
-                assert!(used.insert(outer) && used.insert(inner));
+                assert!(
+                    outer < offsets[1] && inner >= offsets[1],
+                    "bridge must connect different rings"
+                );
+                assert!(
+                    used.insert(outer) && used.insert(inner),
+                    "bridge endpoints must be unique"
+                );
             }
-            assert_eq!(used.len(), 4);
+            assert_eq!(used.len(), 4, "two bridges need four endpoints");
         }
     }
     // At a shared exterior/hole vertex each interior sector starts a
     // separate trace. Check connectivity *without* using the contacts as
     // bridges, then account for the identified time-zero leaves.
     let mut interior = HashSet::new();
-    let mut stack = vec![sk.finite_segments().next().unwrap().end.to_bits()];
+    let mut stack = vec![sk
+        .finite_segments()
+        .next()
+        .expect("basin has finite ridges")
+        .end
+        .to_bits()];
     while let Some(p) = stack.pop() {
         if !corners.contains_key(&p) && interior.insert(p) {
             stack.extend(&graph[&p]);
         }
     }
-    assert_eq!(interior.len() + corners.len(), graph.len());
-    assert_eq!(sk.segment_count() + 1, interior.len() + xy.len());
+    assert_eq!(
+        interior.len() + corners.len(),
+        graph.len(),
+        "junction count"
+    );
+    assert_eq!(
+        sk.segment_count() + 1,
+        interior.len() + xy.len(),
+        "tree edge count"
+    );
     // These inputs have no simultaneous four-support meetings. A
     // four-way node can hide a lost branch even in a connected tree.
     for p in interior {
@@ -71,24 +100,7 @@ fn check_basin(xy: &[[f64; 2]], offsets: &[usize]) -> Skeleton {
         );
     }
 
-    let mut inputs = HashSet::new();
-    for he in sk.halfedges() {
-        if he.face.0 as usize == sk.faces().len() - 1 {
-            continue;
-        }
-        assert!(!matches!(
-            he.geometry,
-            surfer2::ArcGeometry::InfinityChord | surfer2::ArcGeometry::Ray(_)
-        ));
-        if he.is_input {
-            inputs.insert(sk.faces()[he.face.0 as usize].source_input_edge.unwrap());
-        } else if let surfer2::ArcGeometry::Segment(s) = he.geometry {
-            let dest = sk.halfedges()[he.twin.0 as usize].origin;
-            assert_eq!(sk.nodes()[he.origin.0 as usize].point, Some(s.start));
-            assert_eq!(sk.nodes()[dest.0 as usize].point, Some(s.end));
-        }
-    }
-    assert_eq!(inputs.len(), xy.len());
+    assert_basin_halfedges(&sk, xy.len());
     assert_no_crossings(&sk);
     for s in sk.finite_segments() {
         assert_inside(&polygon, s.start, s.end);
@@ -96,9 +108,9 @@ fn check_basin(xy: &[[f64; 2]], offsets: &[usize]) -> Skeleton {
             (s.start, s.start_node(), s.start_time),
             (s.end, s.end_node(), s.end_time),
         ] {
-            let n = &sk.nodes()[node.0 as usize];
-            assert_eq!(n.point, Some(p));
-            assert_eq!(n.time, time);
+            let n = &sk.nodes()[crate::support::index(node.0)];
+            assert_eq!(n.point, Some(p), "node position for {node:?}");
+            assert_eq!(n.time, time, "node time for {node:?}");
             for i in supports(&sk, s) {
                 let [a, b] = polygon.edges()[i].vertices.map(|i| polygon.vertices()[i]);
                 let dist = ((p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)).abs()
@@ -115,6 +127,42 @@ fn check_basin(xy: &[[f64; 2]], offsets: &[usize]) -> Skeleton {
 
 // An exact-coordinate tree can still cross itself when a split rounds
 // across a neighboring trace. Only compare overlapping bounding boxes.
+fn assert_basin_halfedges(sk: &Skeleton, input_count: usize) {
+    let mut inputs = HashSet::new();
+    for he in sk.halfedges() {
+        if crate::support::index(he.face.0) == sk.faces().len() - 1 {
+            continue;
+        }
+        assert!(
+            !matches!(
+                he.geometry,
+                surfer2::ArcGeometry::InfinityChord | surfer2::ArcGeometry::Ray(_)
+            ),
+            "unexpected bounded arc: {he:?}"
+        );
+        if he.is_input {
+            inputs.insert(
+                sk.faces()[crate::support::index(he.face.0)]
+                    .source_input_edge
+                    .expect("bounded fixture faces have a source edge"),
+            );
+        } else if let surfer2::ArcGeometry::Segment(s) = he.geometry {
+            let dest = sk.halfedges()[crate::support::index(he.twin.0)].origin;
+            assert_eq!(
+                sk.nodes()[crate::support::index(he.origin.0)].point,
+                Some(s.start),
+                "incorrect start for {s:?}"
+            );
+            assert_eq!(
+                sk.nodes()[crate::support::index(dest.0)].point,
+                Some(s.end),
+                "incorrect end for {s:?}"
+            );
+        }
+    }
+    assert_eq!(inputs.len(), input_count, "input edge coverage");
+}
+
 fn assert_no_crossings(sk: &Skeleton) {
     let mut segments: Vec<_> = sk.finite_segments().collect();
     segments.sort_by(|a, b| a.start.x.min(a.end.x).total_cmp(&b.start.x.min(b.end.x)));
@@ -140,18 +188,22 @@ fn assert_no_crossings(sk: &Skeleton) {
 // of a point contact. Test the open segment for boundary crossings and
 // the midpoint by parity over all rings.
 fn assert_inside(polygon: &Polygon, p: Point2, q: Point2) {
-    let m = Point2::new((p.x + q.x) / 2., (p.y + q.y) / 2.);
+    let midpoint = Point2::new((p.x + q.x) / 2., (p.y + q.y) / 2.);
     let mut inside = false;
     for edge in polygon.edges() {
         let [a, b] = edge.vertices.map(|i| polygon.vertices()[i]);
-        if (a.y > m.y) != (b.y > m.y) && (surfer2::geometry::orient2d(a, b, m) > 0.) == (b.y > a.y)
+        if (a.y > midpoint.y) != (b.y > midpoint.y)
+            && (surfer2::geometry::orient2d(a, b, midpoint) > 0.) == (b.y > a.y)
         {
             inside = !inside;
         }
         if a.y.max(b.y) < p.y.min(q.y) || a.y.min(b.y) > p.y.max(q.y) {
             continue;
         }
-        assert!(!surfer2::geometry::segments_properly_intersect(p, q, a, b));
+        assert!(
+            !surfer2::geometry::segments_properly_intersect(p, q, a, b),
+            "ridge {p:?} to {q:?} crosses {a:?} to {b:?}"
+        );
     }
     assert!(inside, "outside: {p:?} to {q:?}");
 }
@@ -233,8 +285,8 @@ fn basin_6_fast_collapse_precedes_flip() {
         .finite_segments()
         .find(|&s| supports(&sk, s) == [4, 7])
         .unwrap();
-    assert!((child.start_time - 92.75443451276136).abs() < 1e-12);
-    assert!((child.end_time - 139.1308004797473).abs() < 1e-11);
+    assert!((child.start_time - 92.754_434_512_761_36).abs() < 1e-12);
+    assert!((child.end_time - 139.130_800_479_747_3).abs() < 1e-11);
 }
 
 #[test]
@@ -251,8 +303,8 @@ fn basin_9_split_child_survives_a_close_pass() {
         .finite_segments()
         .find(|&s| supports(&sk, s) == [3, 6])
         .unwrap();
-    assert!((child.start_time - 278.2682384943535).abs() < 1e-11);
-    assert!((child.end_time - 278.2730331863939).abs() < 1e-11);
+    assert!((child.start_time - 278.268_238_494_353_5).abs() < 1e-11);
+    assert!((child.end_time - 278.273_033_186_393_9).abs() < 1e-11);
 }
 
 #[test]
@@ -266,7 +318,7 @@ fn basin_10_distinct_events_at_one_rounded_time() {
         .finite_segments()
         .find(|&s| supports(&sk, s) == [1, 7])
         .unwrap();
-    assert!((ridge.start_time - 139.11294237571295).abs() < 1e-12);
+    assert!((ridge.start_time - 139.112_942_375_712_95).abs() < 1e-12);
     assert!(ridge.start.x > ridge.end.x);
     assert_eq!(
         ridge.start_node(),
@@ -286,8 +338,8 @@ fn basin_2_short_lived_split() {
     // Independent moving-line solves, issue #10 (original supports
     // 597/601 and 595/601). The first ridge lasts only 1.318e-9.
     for (corner, birth, stop) in [
-        (3, 371.02917296181096, 371.0291729631287),
-        (1, 649.3052873313129, 649.3054136632884),
+        (3, 371.029_172_961_810_96, 371.029_172_963_128_7),
+        (1, 649.305_287_331_312_9, 649.305_413_663_288_4),
     ] {
         let parent = sk
             .finite_segments()
@@ -346,9 +398,9 @@ fn basin_spoke_collapse_keeps_leftover_ridge() {
     // The nearly simultaneous split and short side collapse are
     // distinct. Reference points solve triples of unit offset lines
     // (3,4,6), (4,5,6), (3,6,7), with edge i starting at xy[i].
-    assert!(a.distance_to(Point2::new(455708.3848712935, 6248233.678842418)) < 1e-8);
-    assert!(b.distance_to(Point2::new(455656.9198840443, 6248234.216151811)) < 1e-6);
-    assert!(stop(7).distance_to(Point2::new(455708.3851467254, 6248233.678561176)) < 1e-6);
+    assert!(a.distance_to(Point2::new(455_708.384_871_293_5, 6_248_233.678_842_418)) < 1e-8);
+    assert!(b.distance_to(Point2::new(455_656.919_884_044_3, 6_248_234.216_151_811)) < 1e-6);
+    assert!(stop(7).distance_to(Point2::new(455_708.385_146_725_4, 6_248_233.678_561_176)) < 1e-6);
     let ridge = sk
         .finite_segments()
         .find(|s| s.start == a && s.end == b)
@@ -366,6 +418,10 @@ fn basin_spoke_collapse_keeps_leftover_ridge() {
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "The fixture distinguishes simultaneous events from arbitrarily short ridges"
+)]
 fn finite_fast_ridge_and_parallel_limit() {
     use surfer2::{straight_skeleton, ComponentMode, Options, Pslg};
     for (rise, speed) in [(1e-7, 1.), (1e-14, 1.), (0., 1.), (1e-7, 2.)] {
@@ -419,7 +475,7 @@ fn almost_straight_split_has_two_moving_children() {
     assert_eq!(children.len(), 2);
     for child in children {
         assert!(child.end_time > child.start_time);
-        assert!(((child.end.x - 5.).abs() - 3.0000002).abs() < 1e-12);
+        assert!(((child.end.x - 5.).abs() - 3.000_000_2).abs() < 1e-12);
     }
 }
 

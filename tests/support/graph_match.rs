@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use surfer2::{Point2, SkeletonSegment};
 
 #[derive(Debug, Clone)]
-pub struct MatchReport {
+pub(crate) struct MatchReport {
     pub ok: bool,
     pub detail: String,
     pub segment_count_a: usize,
@@ -17,7 +17,7 @@ pub struct MatchReport {
 }
 
 #[derive(Debug, Clone)]
-pub struct ProximityReport {
+pub(crate) struct ProximityReport {
     pub n_a: usize,
     pub n_b: usize,
     pub max_a_to_b: f64,
@@ -29,7 +29,7 @@ pub struct ProximityReport {
 }
 
 /// Bit-exact unique points (set-based; not quadratic scan).
-pub fn unique_points_bits(pts: impl IntoIterator<Item = Point2>) -> Vec<Point2> {
+pub(crate) fn unique_points_bits(pts: impl IntoIterator<Item = Point2>) -> Vec<Point2> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for p in pts {
@@ -41,7 +41,7 @@ pub fn unique_points_bits(pts: impl IntoIterator<Item = Point2>) -> Vec<Point2> 
 }
 
 /// Nearest-neighbor distances from each point in `from` to `to` via a grid.
-pub fn nearest_each(from: &[Point2], to: &[Point2]) -> Vec<f64> {
+pub(crate) fn nearest_each(from: &[Point2], to: &[Point2]) -> Vec<f64> {
     if to.is_empty() {
         return vec![f64::INFINITY; from.len()];
     }
@@ -50,7 +50,7 @@ pub fn nearest_each(from: &[Point2], to: &[Point2]) -> Vec<f64> {
 }
 
 /// Bidirectional node proximity (indexed; does not require equal counts).
-pub fn bidirectional_proximity(a: &[Point2], b: &[Point2]) -> ProximityReport {
+pub(crate) fn bidirectional_proximity(a: &[Point2], b: &[Point2]) -> ProximityReport {
     let d_ab = nearest_each(a, b);
     let d_ba = nearest_each(b, a);
     ProximityReport {
@@ -67,7 +67,11 @@ pub fn bidirectional_proximity(a: &[Point2], b: &[Point2]) -> ProximityReport {
 
 /// Match two segment graphs: tolerant node correspondence both ways, then
 /// undirected edge multisets in both directions.
-pub fn match_graphs(a: &[(Point2, Point2)], b: &[(Point2, Point2)], tol: f64) -> MatchReport {
+pub(crate) fn match_graphs(
+    a: &[(Point2, Point2)],
+    b: &[(Point2, Point2)],
+    tol: f64,
+) -> MatchReport {
     let node_a = unique_points_bits(a.iter().flat_map(|(s, e)| [*s, *e]));
     let node_b = unique_points_bits(b.iter().flat_map(|(s, e)| [*s, *e]));
     match_graphs_with_nodes(a, &node_a, b, &node_b, tol)
@@ -76,7 +80,7 @@ pub fn match_graphs(a: &[(Point2, Point2)], b: &[(Point2, Point2)], tol: f64) ->
 /// Like [`match_graphs`], but uses caller-supplied node identities
 /// (DCEL nodes vs bit-unique OBJ endpoints) instead of bit-unique
 /// segment endpoints.
-pub fn match_graphs_with_nodes(
+pub(crate) fn match_graphs_with_nodes(
     a: &[(Point2, Point2)],
     node_a: &[Point2],
     b: &[(Point2, Point2)],
@@ -100,7 +104,7 @@ pub fn match_graphs_with_nodes(
 }
 
 /// Compare two already-indexed undirected graphs after pairing `node_a` to `node_b`.
-pub fn match_indexed_graphs(
+pub(crate) fn match_indexed_graphs(
     node_a: &[Point2],
     edges_a: &[(usize, usize)],
     node_b: &[Point2],
@@ -222,7 +226,7 @@ fn apply_edge_delta(
 }
 
 /// Match two segment multisets by spatially pairing nodes then comparing edges.
-pub fn match_segments(
+pub(crate) fn match_segments(
     a: &[SkeletonSegment],
     b: &[(Point2, Point2, f64, f64)],
     tol: f64,
@@ -234,7 +238,7 @@ pub fn match_segments(
 
 /// Locate segment endpoints onto `nodes` and return undirected index pairs.
 /// Fails if any endpoint is farther than `tol` from every node.
-pub fn edges_on_nodes(
+pub(crate) fn edges_on_nodes(
     segs: &[(Point2, Point2)],
     nodes: &[Point2],
     tol: f64,
@@ -643,7 +647,8 @@ fn grid_cell(pts: &[Point2]) -> f64 {
         max_y = max_y.max(p.y);
     }
     let diag = (max_x - min_x).hypot(max_y - min_y);
-    (diag / (pts.len() as f64).sqrt()).max(1e-6)
+    (diag / (f64::from(u32::try_from(pts.len()).expect("fixture point count fits in u32"))).sqrt())
+        .max(1e-6)
 }
 
 struct PointGrid<'a> {
@@ -699,13 +704,14 @@ impl<'a> PointGrid<'a> {
                     }
                 }
             }
-            let covered = (r as f64) * self.cell;
+            let covered =
+                f64::from(i32::try_from(r).expect("search stops at one million cells")) * self.cell;
             if best_d.is_finite() && best_d <= covered {
                 return (best, best_d);
             }
             r += 1;
             let cells = (2 * r + 1) * (2 * r + 1);
-            if cells as usize >= self.pts.len() || r > 1_000_000 {
+            if usize::try_from(cells).unwrap_or(usize::MAX) >= self.pts.len() || r > 1_000_000 {
                 return self.nearest_linear(p, ok);
             }
         }
@@ -729,6 +735,11 @@ impl<'a> PointGrid<'a> {
 
     fn neighbors(&self, p: Point2, radius: f64) -> Vec<usize> {
         let (gx, gy) = self.key_of(p);
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "Ceiling rounds outward to include the last grid cell"
+        )]
         let r = ((radius / self.cell).ceil() as i64).max(1);
         let mut out = Vec::new();
         for dx in -r..=r {
@@ -746,12 +757,17 @@ impl<'a> PointGrid<'a> {
     }
 }
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Floor selects the containing cell, saturating at the signed grid limits"
+)]
 fn key(p: &Point2, cell: f64) -> (i64, i64) {
     ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64)
 }
 
-/// Tolerance from plan: max(64 ULP, bbox_diagonal * 1e-10).
-pub fn differential_tol(points: &[Point2]) -> f64 {
+/// Tolerance from plan: max(64 ULP, `bbox_diagonal` * 1e-10).
+pub(crate) fn differential_tol(points: &[Point2]) -> f64 {
     if points.is_empty() {
         return 1e-9;
     }

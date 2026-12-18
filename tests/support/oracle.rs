@@ -7,7 +7,7 @@ use std::process::Command;
 use surfer2::Point2;
 
 #[derive(Debug, Clone)]
-pub struct ObjSkeleton {
+pub(crate) struct ObjSkeleton {
     /// Vertices as (x, y, z=time).
     pub vertices: Vec<[f64; 3]>,
     /// 0-based face index loops.
@@ -15,7 +15,7 @@ pub struct ObjSkeleton {
 }
 
 #[derive(Debug, Clone)]
-pub struct OracleSegment {
+pub(crate) struct OracleSegment {
     pub start: Point2,
     pub end: Point2,
     pub start_time: f64,
@@ -23,7 +23,7 @@ pub struct OracleSegment {
 }
 
 impl ObjSkeleton {
-    pub fn parse(text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let mut vertices = Vec::new();
         let mut faces = Vec::new();
         for line in text.lines() {
@@ -54,12 +54,15 @@ impl ObjSkeleton {
                 Some("f") => {
                     let mut idx = Vec::new();
                     for p in parts {
-                        let head = p.split('/').next().unwrap();
+                        let head = p.split('/').next().unwrap_or_default();
                         let i: isize = head.parse().map_err(|e| format!("f idx: {e}"))?;
                         let i = if i < 0 {
-                            (vertices.len() as isize + i) as usize
+                            vertices
+                                .len()
+                                .checked_add_signed(i)
+                                .ok_or("relative face index out of range")?
                         } else {
-                            (i as usize).checked_sub(1).ok_or("f idx 0")?
+                            i.unsigned_abs().checked_sub(1).ok_or("f idx 0")?
                         };
                         idx.push(i);
                     }
@@ -75,7 +78,7 @@ impl ObjSkeleton {
 
     /// Non-input finite skeleton arcs: edges with both endpoints having z > 0,
     /// or mixed z where max z > 0 (drop pure boundary z≈0 edges as upstream R scripts do).
-    pub fn finite_nonzero_segments(&self) -> Vec<OracleSegment> {
+    pub(crate) fn finite_nonzero_segments(&self) -> Vec<OracleSegment> {
         let mut out = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for face in &self.faces {
@@ -116,7 +119,7 @@ impl ObjSkeleton {
                 if !seen.insert(key) {
                     continue;
                 }
-                if a[0] == b[0] && a[1] == b[1] {
+                if a[..2] == b[..2] {
                     continue;
                 }
                 out.push(OracleSegment {
@@ -130,7 +133,7 @@ impl ObjSkeleton {
         out
     }
 
-    pub fn finite_node_count(&self) -> usize {
+    pub(crate) fn finite_node_count(&self) -> usize {
         let mut set = std::collections::BTreeSet::new();
         for seg in self.finite_nonzero_segments() {
             set.insert((seg.start.x.to_bits(), seg.start.y.to_bits()));
@@ -140,7 +143,7 @@ impl ObjSkeleton {
     }
 }
 
-pub fn double_bin() -> Option<PathBuf> {
+pub(crate) fn double_bin() -> Option<PathBuf> {
     std::env::var_os("SURFER2_DOUBLE_BIN")
         .map(PathBuf::from)
         .or_else(|| {
@@ -149,7 +152,7 @@ pub fn double_bin() -> Option<PathBuf> {
         })
 }
 
-pub fn exact_bin() -> Option<PathBuf> {
+pub(crate) fn exact_bin() -> Option<PathBuf> {
     std::env::var_os("SURFER2_EXACT_BIN")
         .map(PathBuf::from)
         .or_else(|| {
@@ -158,7 +161,11 @@ pub fn exact_bin() -> Option<PathBuf> {
         })
 }
 
-pub fn run_surfer(bin: &Path, graphml: &Path, component: &str) -> Result<ObjSkeleton, String> {
+pub(crate) fn run_surfer(
+    bin: &Path,
+    graphml: &Path,
+    component: &str,
+) -> Result<ObjSkeleton, String> {
     let out = tempfile_obj_path();
     let status = Command::new(bin)
         .arg(format!("--component={component}"))
@@ -181,8 +188,7 @@ fn tempfile_obj_path() -> PathBuf {
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_nanos())
     ));
     p
 }

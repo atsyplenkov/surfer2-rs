@@ -1,6 +1,6 @@
 //! Differential tests vs C++ Surfer2 binaries.
 //!
-//! Requires SURFER2_DOUBLE_BIN / SURFER2_EXACT_BIN (defaults under /tmp/surfer2).
+//! Requires `SURFER2_DOUBLE_BIN` / `SURFER2_EXACT_BIN` (defaults under /tmp/surfer2).
 //! Ignored by default in CI without CGAL binaries; run with --ignored.
 
 mod support;
@@ -14,8 +14,7 @@ use surfer2::{straight_skeleton, ComponentMode, Options, Point2, Propagator};
 
 fn upstream_test_data() -> PathBuf {
     std::env::var_os("SURFER2_TEST_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/surfer2/test-data"))
+        .map_or_else(|| PathBuf::from("/tmp/surfer2/test-data"), PathBuf::from)
 }
 
 fn simple_cases() -> Vec<PathBuf> {
@@ -208,7 +207,7 @@ fn spoke1_interior_count() {
     assert_eq!(sk.segment_count(), 16, "nodes={}", sk.node_count());
 }
 
-/// Always-on pin for scale-aware junction snap on unit GraphML (`convex10`).
+/// Always-on pin for scale-aware junction snap on unit `GraphML` (`convex10`).
 ///
 /// Footprint diagonal under 1 km → near-exact eps (1e-15), so C++ double's
 /// ~1e-11 hub chords stay unmerged → 17 kinetic segments. Metre GIS uses 5 mm.
@@ -328,7 +327,7 @@ fn degree_one_oracle_bits_gates() {
 /// Always-on skip-∞ accounting against vendored C++ double OBJs.
 ///
 /// Classifier is OBJ-intrinsic (`structural_skip_inf_chords`: single-face
-/// write_obj ∞-omit gaps). Equation:
+/// `write_obj` ∞-omit gaps). Equation:
 /// `segment_count + runaway_excluded == obj_finite_nonzero − skip_inf`,
 /// where `runaway_excluded` counts stored finite-looking arcs dropped only by
 /// the public length cutoff (0 on five fixtures; 2 on `srpg0000028`).
@@ -482,42 +481,53 @@ fn assert_dcel_contract(sk: &surfer2::Skeleton, tag: &str) {
     assert!(n >= 2 && n % 2 == 0, "{tag}: halfedge count {n}");
     let unbounded = sk.faces().len().saturating_sub(1);
     for (i, he) in sk.halfedges().iter().enumerate() {
-        let twin = he.twin.0 as usize;
+        let twin = crate::support::index(he.twin.0);
         assert!(twin < n, "{tag} twin range {i}");
-        assert_eq!(sk.halfedges()[twin].twin.0 as usize, i, "{tag} twin {i}");
-        let next = he.next.0 as usize;
-        let prev = he.prev.0 as usize;
+        assert_eq!(
+            crate::support::index(sk.halfedges()[twin].twin.0),
+            i,
+            "{tag} twin {i}"
+        );
+        let next = crate::support::index(he.next.0);
+        let prev = crate::support::index(he.prev.0);
         assert!(next < n && prev < n, "{tag} next/prev {i}");
         assert!(
-            (he.origin.0 as usize) < sk.nodes().len(),
+            crate::support::index(he.origin.0) < sk.nodes().len(),
             "{tag} origin {i}"
         );
-        assert!((he.face.0 as usize) < sk.faces().len(), "{tag} face {i}");
+        assert!(
+            crate::support::index(he.face.0) < sk.faces().len(),
+            "{tag} face {i}"
+        );
     }
     for (fi, face) in sk.faces().iter().enumerate() {
         if fi == unbounded {
             continue;
         }
         let Some(start) = face.halfedge else { continue };
-        let mut he = start.0 as usize;
+        let mut he = crate::support::index(start.0);
         let mut closed = false;
         for _ in 0..=n {
             let cur = &sk.halfedges()[he];
-            assert_eq!(cur.face.0 as usize, fi, "{tag} face {fi} walk left at {he}");
-            let next = cur.next.0 as usize;
-            let prev = cur.prev.0 as usize;
+            assert_eq!(
+                crate::support::index(cur.face.0),
+                fi,
+                "{tag} face {fi} walk left at {he}"
+            );
+            let next = crate::support::index(cur.next.0);
+            let prev = crate::support::index(cur.prev.0);
             assert_ne!(next, he, "{tag} face {fi} self-loop at {he}");
             assert_eq!(
-                sk.halfedges()[next].prev.0 as usize,
+                crate::support::index(sk.halfedges()[next].prev.0),
                 he,
                 "{tag} next.prev {he}"
             );
             assert_eq!(
-                sk.halfedges()[prev].next.0 as usize,
+                crate::support::index(sk.halfedges()[prev].next.0),
                 he,
                 "{tag} prev.next {he}"
             );
-            if next == start.0 as usize {
+            if next == crate::support::index(start.0) {
                 closed = true;
                 break;
             }
@@ -811,9 +821,6 @@ fn uniform_scale_invariance() {
 #[test]
 #[ignore = "requires C++ surfer binaries"]
 fn differential_fast_corpus_soft() {
-    let bin = double_bin().expect("SURFER2_DOUBLE_BIN");
-    let root = upstream_test_data();
-    let mut files = Vec::new();
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
@@ -826,6 +833,9 @@ fn differential_fast_corpus_soft() {
             }
         }
     }
+    let bin = double_bin().expect("SURFER2_DOUBLE_BIN");
+    let root = upstream_test_data();
+    let mut files = Vec::new();
     walk(&root, &mut files);
     files.sort();
     let mut matched = 0usize;

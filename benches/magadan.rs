@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_main, Criterion};
 use surfer2::{interior_straight_skeleton, Point2, Polygon};
 
 fn gis_json(name: &str) -> PathBuf {
@@ -16,7 +16,7 @@ fn gis_json(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Load a GeoJSON FeatureCollection Polygon (exterior + holes), same shape as
+/// Load a `GeoJSON` `FeatureCollection` Polygon (exterior + holes), same shape as
 /// the Magadan fixtures and the throwaway bakeoff Instant harness.
 fn load_geojson_polygon(path: &std::path::Path) -> Option<Polygon> {
     if !path.exists() {
@@ -66,7 +66,8 @@ fn bench_skeleton(c: &mut Criterion, id: &str, poly: &Polygon) {
 }
 
 fn bench_unit_square(c: &mut Criterion) {
-    let poly = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0]).unwrap();
+    let poly = Polygon::from_flat(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], &[0])
+        .expect("valid polygon fixture");
     bench_skeleton(c, "unit_square", &poly);
 }
 
@@ -98,10 +99,10 @@ fn bench_lake10623_if_present(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    bench_unit_square,
-    bench_lake9706_if_present,
-    bench_lake10623_if_present
-);
+fn benches() {
+    let mut group = Criterion::default().configure_from_args();
+    bench_unit_square(&mut group);
+    bench_lake9706_if_present(&mut group);
+    bench_lake10623_if_present(&mut group);
+}
 criterion_main!(benches);

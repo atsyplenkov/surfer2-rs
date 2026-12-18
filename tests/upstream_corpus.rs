@@ -1,4 +1,4 @@
-//! Upstream GraphML corpus: load, bit round-trip, CDT init.
+//! Upstream `GraphML` corpus: load, bit round-trip, CDT init.
 
 mod support;
 
@@ -9,8 +9,7 @@ use surfer2::triangulation::build_basic_triangulation;
 
 fn upstream_test_data() -> PathBuf {
     std::env::var_os("SURFER2_TEST_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/surfer2/test-data"))
+        .map_or_else(|| PathBuf::from("/tmp/surfer2/test-data"), PathBuf::from)
 }
 
 fn fixture_root() -> PathBuf {
@@ -18,7 +17,6 @@ fn fixture_root() -> PathBuf {
 }
 
 fn all_graphml_files(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
@@ -32,6 +30,7 @@ fn all_graphml_files(root: &Path) -> Vec<PathBuf> {
             }
         }
     }
+    let mut out = Vec::new();
     walk(root, &mut out);
     out.sort();
     out
@@ -105,7 +104,7 @@ fn graphml_bit_roundtrip_and_cdt() {
                     let mut seen = vec![false; pslg.edge_count()];
                     for c in &basic.constraints {
                         for e in c.iter().flatten() {
-                            seen[*e as usize] = true;
+                            seen[crate::support::index(*e)] = true;
                         }
                     }
                     // Degree-one / dangling may still mark; require no split losses at least

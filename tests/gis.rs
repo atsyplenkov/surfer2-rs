@@ -124,6 +124,28 @@ fn river_full_resolution_is_one_tree() {
     assert_river_tree(&river_ring());
 }
 
+#[test]
+fn river_triangles_share_one_incenter() {
+    let ring = river_ring();
+    // Independent incenters from the side-length weighted mean of the corners.
+    for (indices, center) in [
+        (
+            [25862, 25914, 25916],
+            Point2::new(403487.56467829127, 7506524.448400595),
+        ),
+        (
+            [25858, 25860, 25861],
+            Point2::new(402079.7055634473, 7507905.786783207),
+        ),
+    ] {
+        let xy = indices.map(|i| ring[i]);
+        let sk = assert_river_tree(&xy);
+        for s in sk.finite_segments() {
+            assert!(s.end.distance_to(center) < 1e-7);
+        }
+    }
+}
+
 /// DCEL node IDs for edge identity; canonical finite-segment endpoints for
 /// position (also the coordinates exposed to GIS consumers).
 fn rust_graph(sk: &Skeleton) -> (Vec<Point2>, Vec<(usize, usize)>) {

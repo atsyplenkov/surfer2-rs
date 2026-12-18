@@ -319,14 +319,16 @@ impl Propagator {
         use crate::triangulation::kinetic::{ccw, cw};
 
         let time = spec.time;
-        let verts = {
-            let t = &self.kt.triangles[tid];
-            [
-                t.vertices[0].unwrap(),
-                t.vertices[1].unwrap(),
-                t.vertices[2].unwrap(),
-            ]
-        };
+        let triangle = &self.kt.triangles[tid];
+        let verts = triangle.vertices.map(Option::unwrap);
+        // A triangle bounded by its three original input edges shrinks to
+        // one point. Independent trajectory evaluations can round differently.
+        // A later leftover face need not have three consistent stop positions.
+        let input_triangle = verts.iter().all(|&v| self.kt.vertices[v].is_initial)
+            && triangle
+                .wavefronts
+                .iter()
+                .all(|edge| edge.is_some_and(|id| self.kt.edges[id].source_input_edge.is_some()));
         if let Some(tr) = self.kt.triangles.get_mut(tid) {
             tr.set_dying();
         }
@@ -349,7 +351,7 @@ impl Propagator {
                 let pb = self.kt.vertices[b]
                     .pos_stop
                     .unwrap_or_else(|| self.kt.vertices[b].position_at(time));
-                if self.same_stop(pa, pb) {
+                if input_triangle || self.same_stop(pa, pb) {
                     self.set_next_vertex(a, 0, b, false);
                 } else {
                     self.spawn_child_to_neighbor(a, time);

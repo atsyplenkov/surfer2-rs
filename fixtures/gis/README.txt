@@ -82,6 +82,43 @@ primarily from avoiding repeated scans for face seeds and predecessors.
 Full skeleton dumps matched before and after the optimizations on both
 lakes, both basins and the river.
 
+## Additional projected basins
+
+`pl_basins-{4,5,6,8,9,10,11,12,13}.json` use the same GeoPackage, one-based
+source row numbers, ring order and binary64 encoding as features 1 and 2.
+These nine had disconnected finite skeletons on d35698f. Run
+`cargo test --release --locked --test gis basins` to check the original
+geometries and the small reductions. Each hole in these inputs touches
+the exterior at one vertex. The graph must be connected without relying
+on the contacts, and identifying each contact adds one independent cycle.
+
+    Row     Vertices    Contacts
+      4         2262           1
+      5        13070           1
+      6         1348           3
+      8         6108           3
+      9         2444           0
+     10         2008           0
+     11         3600           1
+     12         1856           0
+     13         7216           3
+
+The reductions in tests/gis/basins.rs use zero-based source indices.
+For reference times, solve the moving-line equations above with 60-digit
+decimal arithmetic. In the feature 6 reduction, the area of the triangle
+of moving corners 7, 4 and 9 vanishes at 92.75443451278251. Subtracting
+nearly equal terms in the quadratic formula gave 92.75443451268421,
+putting a flip before the collapse of edge 6 at 92.75443451276136.
+In feature 8 the runaway cutoff removed 35 traces after propagation
+went wrong. The tests require all stored segments to survive that filter.
+
+In the feature 9 reduction, the intersection of edges 6 and 9 passes
+close to corner 3. Treating their spoke as collapsed left the child on
+edges 3 and 6 as a ray. In feature 10, triples (1, 7, 8) and (1, 4, 7)
+meet at 139.11294237571294256 and 139.11294237571294895. The first is a
+split; collapsing edge 4 first would invert the neighboring triangle.
+The times round to one double, but the two nodes have distinct positions.
+
 ## Indigirka river (issue #2)
 
 `indi_pol-1.json` contains the single ring of `indi_pol.gpkg`, layer `indi_pol`

@@ -213,6 +213,71 @@ fn basin_2_tree() {
 }
 
 #[test]
+fn projected_basins_full_resolution() {
+    for row in [4, 5, 6, 8, 9, 10, 11, 12, 13] {
+        eprintln!("pl_basins feature {row}");
+        let (xy, offsets) = basin(&format!("pl_basins-{row}.json"));
+        let sk = check_basin(&xy, &offsets);
+        assert_eq!(sk.stored_segments().len(), sk.segment_count());
+    }
+}
+
+#[test]
+fn basin_6_fast_collapse_precedes_flip() {
+    let (ring, _) = basin("pl_basins-6.json");
+    let xy = [303, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 673].map(|i| ring[i]);
+    let sk = check_basin(&xy, &[0]);
+    // The flip of corners 7, 4 and 9 would occur at 92.75443451278251.
+    // Edge 6 disappears first, leaving a growing piece of edge 4.
+    let child = sk
+        .finite_segments()
+        .find(|&s| supports(&sk, s) == [4, 7])
+        .unwrap();
+    assert!((child.start_time - 92.75443451276136).abs() < 1e-12);
+    assert!((child.end_time - 139.1308004797473).abs() < 1e-11);
+}
+
+#[test]
+fn basin_9_split_child_survives_a_close_pass() {
+    let (ring, _) = basin("pl_basins-9.json");
+    let xy = [
+        1850, 2089, 2090, 2091, 2092, 2099, 2100, 2101, 2102, 2103, 2104,
+    ]
+    .map(|i| ring[i]);
+    let sk = check_basin(&xy, &[0]);
+    // Triples (3, 5, 6) and (3, 6, 9). The spoke between corner 3 and
+    // the intersection of 6 and 9 does not collapse.
+    let child = sk
+        .finite_segments()
+        .find(|&s| supports(&sk, s) == [3, 6])
+        .unwrap();
+    assert!((child.start_time - 278.2682384943535).abs() < 1e-11);
+    assert!((child.end_time - 278.2730331863939).abs() < 1e-11);
+}
+
+#[test]
+fn basin_10_distinct_events_at_one_rounded_time() {
+    let (ring, _) = basin("pl_basins-10.json");
+    let xy = [847, 852, 853, 854, 859, 860, 861, 862, 863, 864, 865, 866].map(|i| ring[i]);
+    let sk = check_basin(&xy, &[0]);
+    // Corner 8 splits edge 1 just 6.39e-15 before edge 4 collapses.
+    // Both times round to the same double but the ridge spans three x ulps.
+    let ridge = sk
+        .finite_segments()
+        .find(|&s| supports(&sk, s) == [1, 7])
+        .unwrap();
+    assert!((ridge.start_time - 139.11294237571295).abs() < 1e-12);
+    assert!(ridge.start.x > ridge.end.x);
+    assert_eq!(
+        ridge.start_node(),
+        sk.finite_segments()
+            .find(|s| s.start == Point2::from_array(xy[8]))
+            .unwrap()
+            .end_node()
+    );
+}
+
+#[test]
 fn basin_2_short_lived_split() {
     let (ring, _) = basin("pl_basins-2.json");
     let xy = [594, 595, 596, 597, 598, 599, 600, 601, 602, 603, 1143, 3151].map(|i| ring[i]);

@@ -121,12 +121,18 @@ impl EventQueue {
         }
 
         // Update phase — push always upserts, including NEVER (so peak can see termination).
-        let updating = std::mem::take(&mut self.need_update);
-        for tidx in updating {
+        for (i, &tidx) in self.need_update.iter().enumerate() {
+            let spec = match recompute(tidx) {
+                Ok(spec) => spec,
+                Err(err) => {
+                    self.need_update.drain(..i);
+                    return Err(err);
+                }
+            };
             self.in_need_update[crate::index(tidx)] = false;
-            let spec = recompute(tidx)?;
             self.heap.push(spec, tidx);
         }
+        self.need_update.clear();
         Ok(())
     }
 
@@ -151,5 +157,39 @@ impl EventQueue {
         Ok(self
             .peak_event()?
             .is_some_and(|(_, s)| s.type_ == CollapseType::Never))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_recomputes_only_failed_and_remaining_updates() {
+        let mut queue = EventQueue::with_capacity(3);
+        for id in 0..3 {
+            queue.needs_update(id);
+        }
+        queue
+            .process_pending_updates(|id| {
+                if id == 1 {
+                    return Err(PropagationError::TopologyInvariant {
+                        detail: "retry".into(),
+                    });
+                }
+                Ok(CollapseSpec::never(0))
+            })
+            .unwrap_err();
+        queue.needs_update(2);
+        assert!(queue.peak().is_err(), "pending priorities cannot be read");
+        let mut retried = Vec::new();
+        queue
+            .process_pending_updates(|id| {
+                retried.push(id);
+                Ok(CollapseSpec::never(0))
+            })
+            .unwrap();
+        assert_eq!(retried, [1, 2]);
+        assert_eq!(queue.len(), 3);
     }
 }

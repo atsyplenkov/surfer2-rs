@@ -80,7 +80,10 @@ impl Pslg {
                 .collect(),
             Some(w) => {
                 if w.len() != edge_vertices.len() {
-                    return Err(InputError::Empty);
+                    return Err(InputError::WeightCountMismatch {
+                        expected: edge_vertices.len(),
+                        actual: w.len(),
+                    });
                 }
                 edge_vertices
                     .iter()
@@ -154,12 +157,17 @@ impl Polygon {
         if offsets.last() != Some(&xy.len()) {
             offsets.push(xy.len());
         }
-        if offsets[0] != 0 {
-            return Err(InputError::Empty);
-        }
-        for w in offsets.windows(2) {
-            if w[1] < w[0] {
-                return Err(InputError::Empty);
+        let mut min = 0;
+        for (index, &offset) in ring_offsets.iter().enumerate() {
+            let max = if index == 0 { 0 } else { xy.len() };
+            min = offset;
+            if !(min..=max).contains(&offset) {
+                return Err(InputError::InvalidRingOffset {
+                    index,
+                    offset,
+                    min,
+                    max,
+                });
             }
         }
         let mut rings = Vec::with_capacity(offsets.len() - 1);

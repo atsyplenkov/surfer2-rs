@@ -7,14 +7,33 @@ use thiserror::Error;
 
 /// Invalid planar straight-line graph or polygon input.
 #[derive(Debug, Clone, PartialEq, Error)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "Existing callers can exhaustively match this public enum"
-)]
+#[non_exhaustive]
 pub enum InputError {
-    /// The required input is empty or its arrays have inconsistent lengths.
+    /// The required input is empty.
     #[error("input is empty")]
     Empty,
+
+    /// The supplied weights do not correspond one-to-one to constraints.
+    #[error("expected {expected} edge weights, got {actual}")]
+    WeightCountMismatch {
+        /// Number of edges.
+        expected: usize,
+        /// Number of supplied weights.
+        actual: usize,
+    },
+
+    /// Ring starts must begin at zero, be ordered and fit the coordinate array.
+    #[error("invalid ring offset {offset} at index {index} (expected {min}..={max})")]
+    InvalidRingOffset {
+        /// Position in the offsets array.
+        index: usize,
+        /// Supplied start.
+        offset: usize,
+        /// Earliest permitted start.
+        min: usize,
+        /// Latest permitted start.
+        max: usize,
+    },
 
     /// A vertex coordinate is infinite or NaN.
     #[error("non-finite coordinate at vertex {index}")]
@@ -96,11 +115,17 @@ pub enum InputError {
 
 /// Failures during constrained Delaunay construction or region labeling.
 #[derive(Debug, Clone, PartialEq, Error)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "Existing callers can exhaustively match this public enum"
-)]
+#[non_exhaustive]
 pub enum TriangulationError {
+    /// Two constraints became identical after merging coincident vertices.
+    #[error("input edges {first} and {second} coincide")]
+    CoincidentConstraints {
+        /// Earlier constraint.
+        first: usize,
+        /// Conflicting constraint.
+        second: usize,
+    },
+
     /// The triangulator rejected a vertex.
     #[error("CDT vertex insertion failed at input vertex {index}")]
     VertexInsertion {

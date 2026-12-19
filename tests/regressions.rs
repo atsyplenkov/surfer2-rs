@@ -1,8 +1,26 @@
 //! Public API regression cases for propagation, input constraints and offsets.
 
-use surfer2::{interior_straight_skeleton, straight_skeleton, ArcGeometry, Options, Point2, Polygon, Propagator, Pslg};
+use surfer2::{interior_straight_skeleton, straight_skeleton, ArcGeometry, InputError, Options, Point2, Polygon, Propagator, Pslg};
 
 const SQUARE: [[f64; 2]; 4] = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+
+#[test]
+fn malformed_arrays_report_the_offending_count_or_offset() {
+    assert_eq!(
+        Pslg::from_flat(&SQUARE, &[[0, 1]], Some(&[])).unwrap_err(),
+        InputError::WeightCountMismatch {
+            expected: 1,
+            actual: 0
+        }
+    );
+    for (offsets, expected) in [(vec![1], 0), (vec![0, 5], 1), (vec![0, 3, 2], 2)] {
+        assert!(
+            matches!(Polygon::from_flat(&SQUARE,&offsets),
+            Err(InputError::InvalidRingOffset { index, .. }) if index == expected),
+            "offsets {offsets:?}"
+        );
+    }
+}
 
 #[test]
 fn finish_completes_pending_events() {
@@ -102,5 +120,23 @@ fn exterior_rays_follow_corner_velocities() {
     assert!(
         contours.iter().all(|c| c.closed),
         "open contours: {contours:?}"
+    );
+}
+
+#[test]
+fn coincident_constraints_cannot_overwrite_weights() {
+    let xy = [[0., 0.], [10., 0.], [0., 10.], [0., 0.], [10., 0.]];
+    let graph = Pslg::from_flat(
+        &xy,
+        &[[0, 1], [1, 2], [2, 0], [4, 3]],
+        Some(&[1., 1., 1., 2.]),
+    )
+    .unwrap();
+    assert_eq!(
+        surfer2::build_basic_triangulation(&graph).unwrap_err(),
+        surfer2::TriangulationError::CoincidentConstraints {
+            first: 0,
+            second: 3
+        }
     );
 }

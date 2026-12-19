@@ -94,7 +94,12 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
     for (ei, e) in pslg.edges().iter().enumerate() {
         let [a, b] = input_edge_endpoints[ei];
         let (a, b) = canonical(a, b);
-        edge_lookup.insert((a, b), crate::mesh_id(ei));
+        if let Some(first) = edge_lookup.insert((a, b), crate::mesh_id(ei)) {
+            return Err(TriangulationError::CoincidentConstraints {
+                first: crate::index(first),
+                second: ei,
+            });
+        }
         let h0 = input_to_handle[e.vertices[0]];
         let h1 = input_to_handle[e.vertices[1]];
         let _added = cdt.add_constraint(h0, h1);

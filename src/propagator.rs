@@ -173,7 +173,7 @@ impl Propagator {
         let (tidx, spec) = match self.queue.peak_event()? {
             Some((t, s)) if s.type_ != CollapseType::Never => (t, s),
             _ => {
-                self.finish()?;
+                self.finalize();
                 return Ok(false);
             }
         };
@@ -227,7 +227,7 @@ impl Propagator {
         }
 
         if self.queue.is_empty() || self.queue.peak_is_never()? {
-            self.finish()?;
+            self.finalize();
             return Ok(false);
         }
         Ok(true)
@@ -238,9 +238,11 @@ impl Propagator {
     /// # Errors
     /// Returns an error if an event is inconsistent or the mesh loses connectivity.
     pub fn finish(&mut self) -> Result<(), SkeletonError> {
-        if self.finalized {
-            return Ok(());
-        }
+        while self.step()? {}
+        Ok(())
+    }
+
+    fn finalize(&mut self) {
         let mut used = std::collections::HashSet::new();
         for t in self.kt.triangles.values() {
             for v in t.vertices.into_iter().flatten() {
@@ -289,7 +291,6 @@ impl Propagator {
             self.unlinked_stops()
         );
         self.finalized = true;
-        Ok(())
     }
 
     fn unlinked_stops(&self) -> usize {
@@ -310,10 +311,7 @@ impl Propagator {
     /// # Errors
     /// Reports propagation failures or inconsistent skeleton topology.
     pub fn into_skeleton(mut self) -> Result<Skeleton, SkeletonError> {
-        if !self.finalized {
-            while self.step()? {}
-            self.finish()?;
-        }
+        self.finish()?;
         build_dcel(&self.kt)
     }
 

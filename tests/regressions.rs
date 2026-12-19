@@ -1,6 +1,9 @@
 //! Public API regression cases for propagation, input constraints and offsets.
 
-use surfer2::{interior_straight_skeleton, straight_skeleton, ArcGeometry, InputError, Options, Point2, Polygon, Propagator, Pslg};
+use surfer2::{
+    interior_straight_skeleton, straight_skeleton, ArcGeometry, InputError, Options, Point2,
+    Polygon, Propagator, Pslg,
+};
 
 const SQUARE: [[f64; 2]; 4] = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
 
@@ -20,6 +23,22 @@ fn malformed_arrays_report_the_offending_count_or_offset() {
             "offsets {offsets:?}"
         );
     }
+}
+
+#[test]
+fn crossing_sweep_retains_original_edge_indices() {
+    let xy = [
+        [10., 10.],
+        [10., 11.],
+        [1., 2.],
+        [1., -2.],
+        [0., 0.],
+        [2., 0.],
+    ];
+    assert_eq!(
+        Pslg::from_flat(&xy, &[[0, 1], [2, 3], [4, 5]], None).unwrap_err(),
+        InputError::CrossingConstraints { e0: 1, e1: 2 }
+    );
 }
 
 #[test]

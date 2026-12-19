@@ -319,21 +319,30 @@ fn validate_pslg(vertices: &[Point2], edges: &[InputEdge]) -> Result<(), InputEr
         }
     }
 
-    // Proper crossings between non-adjacent edges.
-    for i in 0..edges.len() {
-        let a0 = vertices[edges[i].vertices[0]];
-        let a1 = vertices[edges[i].vertices[1]];
-        let ia = edges[i].normalized_endpoints();
-        for j in (i + 1)..edges.len() {
-            let ib = edges[j].normalized_endpoints();
-            // Share a vertex → adjacent or incident; not a proper crossing.
-            if ia.0 == ib.0 || ia.0 == ib.1 || ia.1 == ib.0 || ia.1 == ib.1 {
+    // Sweep left bounds; only overlapping boxes need robust orientation tests.
+    let points = |i: usize| edges[i].vertices.map(|v| vertices[v]);
+    let mut order: Vec<_> = (0..edges.len())
+        .map(|i| {
+            let [a, b] = points(i);
+            (a.x.min(b.x), i)
+        })
+        .collect();
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    for (pos, &(_, i)) in order.iter().enumerate() {
+        let [a0, a1] = points(i);
+        for &(left, j) in &order[pos + 1..] {
+            if left > a0.x.max(a1.x) {
+                break;
+            }
+            let [b0, b1] = points(j);
+            if b0.y.min(b1.y) > a0.y.max(a1.y) || b0.y.max(b1.y) < a0.y.min(a1.y) {
                 continue;
             }
-            let b0 = vertices[edges[j].vertices[0]];
-            let b1 = vertices[edges[j].vertices[1]];
             if segments_properly_intersect(a0, a1, b0, b1) {
-                return Err(InputError::CrossingConstraints { e0: i, e1: j });
+                return Err(InputError::CrossingConstraints {
+                    e0: i.min(j),
+                    e1: i.max(j),
+                });
             }
         }
     }

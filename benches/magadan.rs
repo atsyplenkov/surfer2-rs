@@ -58,9 +58,25 @@ fn load_geojson_polygon(path: &std::path::Path) -> Option<Polygon> {
 
 fn bench_skeleton(c: &mut Criterion, id: &str, poly: &Polygon) {
     c.bench_function(id, |b| {
-        b.iter(|| match interior_straight_skeleton(poly) {
-            Ok(sk) => std::hint::black_box(sk.segment_count()),
-            Err(_) => 0,
+        b.iter(|| {
+            interior_straight_skeleton(poly)
+                .expect("fixture skeleton")
+                .segment_count()
+        });
+    });
+}
+
+fn bench_input(c: &mut Criterion, id: &str, poly: &Polygon) {
+    let xy: Vec<_> = poly.vertices().iter().map(|p| [p.x, p.y]).collect();
+    c.bench_function(&format!("input/{id}"), |b| {
+        b.iter(|| Polygon::from_flat(&xy, poly.ring_offsets()).expect("fixture rings"));
+    });
+    c.bench_function(&format!("end_to_end/{id}"), |b| {
+        b.iter(|| {
+            let polygon = Polygon::from_flat(&xy, poly.ring_offsets()).expect("fixture rings");
+            interior_straight_skeleton(&polygon)
+                .expect("fixture skeleton")
+                .segment_count()
         });
     });
 }
@@ -77,6 +93,7 @@ fn bench_lake9706_if_present(c: &mut Criterion) {
     };
     // ~17 ms/iter on the bakeoff machine — default Criterion sample budget is fine.
     bench_skeleton(c, "lake9706", &poly);
+    bench_input(c, "lake9706", &poly);
 }
 
 fn bench_lake10623_if_present(c: &mut Criterion) {
@@ -91,12 +108,14 @@ fn bench_lake10623_if_present(c: &mut Criterion) {
     group.warm_up_time(Duration::from_secs(3));
     group.measurement_time(Duration::from_secs(30));
     group.bench_function("skeleton", |b| {
-        b.iter(|| match interior_straight_skeleton(&poly) {
-            Ok(sk) => std::hint::black_box(sk.segment_count()),
-            Err(_) => 0,
+        b.iter(|| {
+            interior_straight_skeleton(&poly)
+                .expect("fixture skeleton")
+                .segment_count()
         });
     });
     group.finish();
+    bench_input(c, "lake10623", &poly);
 }
 
 fn benches() {

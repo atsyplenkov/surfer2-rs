@@ -228,16 +228,17 @@ impl Skeleton {
     }
 
     /// Sums the lengths of the filtered finite segments.
+    #[must_use]
     pub fn total_finite_length(&self) -> f64 {
         self.finite_segments()
             .map(|s| s.start.distance_to(s.end))
             .sum()
     }
 
-    /// Offset contours at wavefront time `t`.
+    /// Offset contours at wavefront time `t`, after any events at that time.
     ///
     /// # Errors
-    /// Returns an error for negative or nonfinite time or a face cycle that fails to close.
+    /// Returns an error for invalid time, an unclosed face cycle or unpaired crossings.
     pub fn offset(
         &self,
         time: f64,
@@ -313,7 +314,7 @@ fn emit_skeleton_with_diagnostics(
         &mut root_node,
         &mut vertex_left_he,
         &mut ridge_pieces,
-    );
+    )?;
     let Skeleton {
         nodes,
         halfedges,
@@ -469,6 +470,16 @@ impl Skeleton {
         face_base
     }
 
+    fn append_infinite_node(&mut self) -> NodeId {
+        let id = NodeId(crate::mesh_id(self.nodes.len()));
+        self.nodes.push(Node {
+            point: None,
+            time: f64::INFINITY,
+            is_infinite: true,
+        });
+        id
+    }
+
     fn emit_arcs(
         &mut self,
         kt: &KineticTriangulation,
@@ -477,7 +488,7 @@ impl Skeleton {
         root_node: &mut HashMap<EndKey, u32>,
         vertex_left_he: &mut HashMap<VertexId, u32>,
         ridge_pieces: &mut HashMap<VertexId, Vec<(u64, u32)>>,
-    ) {
+    ) -> Result<(), SkeletonError> {
         let emit_face = |f: u32| {
             if f < unbounded.0 {
                 FaceId(f)
@@ -550,20 +561,17 @@ impl Skeleton {
                     arc.start,
                     arc.start_time,
                 );
-                let inf_id = *infinite_node.get_or_insert_with(|| {
-                    let id = NodeId(crate::mesh_id(self.nodes.len()));
-                    self.nodes.push(Node {
-                        point: None,
-                        time: f64::INFINITY,
-                        is_infinite: true,
-                    });
-                    id
-                });
-                let dir = Point2::new(1.0, 0.0);
+                let inf_id = *infinite_node.get_or_insert_with(|| self.append_infinite_node());
+                let vertex = arc
+                    .traced_vertex()
+                    .and_then(|v| kt.vertices.get(v))
+                    .ok_or_else(|| SkeletonError::NonManifoldTopology {
+                        detail: format!("missing trajectory for ray at {:?}", arc.start),
+                    })?;
 
                 let ray = Ray2 {
                     origin: arc.start,
-                    direction: dir,
+                    direction: vertex.velocity,
                 };
                 self.append_pair(
                     [n0, inf_id],
@@ -581,6 +589,7 @@ impl Skeleton {
                 }
             }
         }
+        Ok(())
     }
 }
 

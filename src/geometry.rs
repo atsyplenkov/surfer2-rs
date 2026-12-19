@@ -35,6 +35,7 @@ impl Point2 {
 
     /// Returns the Euclidean distance to another point.
     #[inline]
+    #[must_use]
     pub fn distance_to(self, other: Point2) -> f64 {
         let dx = self.x - other.x;
         let dy = self.y - other.y;
@@ -97,7 +98,7 @@ impl Segment2 {
 pub struct Ray2 {
     /// Point from which the ray extends.
     pub origin: Point2,
-    /// Direction need not be unit length; must be finite and non-zero.
+    /// Displacement per unit of wavefront time, not a normalized direction.
     pub direction: Point2,
 }
 

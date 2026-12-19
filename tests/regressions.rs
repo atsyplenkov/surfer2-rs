@@ -1,6 +1,6 @@
 //! Public API regression cases for propagation, input constraints and offsets.
 
-use surfer2::{interior_straight_skeleton, Polygon, Propagator};
+use surfer2::{interior_straight_skeleton, straight_skeleton, ArcGeometry, Options, Point2, Polygon, Propagator, Pslg};
 
 const SQUARE: [[f64; 2]; 4] = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
 
@@ -22,4 +22,85 @@ fn finish_completes_pending_events() {
             expected.stored_segments()
         );
     }
+}
+
+#[test]
+fn offset_after_split_has_two_disjoint_rectangles() {
+    let xy = [
+        [0., 0.],
+        [14., 0.],
+        [14., 8.],
+        [9., 8.],
+        [9., 2.],
+        [5., 2.],
+        [5., 8.],
+        [0., 8.],
+    ];
+    let polygon = Polygon::from_flat(&xy, &[0]).unwrap();
+    let sk = interior_straight_skeleton(&polygon).unwrap();
+    assert_eq!(sk.offset(0.5).unwrap().len(), 1);
+    let at_split = sk.offset(1.).unwrap();
+    assert_eq!(at_split.len(), 2);
+    assert!(
+        at_split.iter().all(|c| c.closed),
+        "open split: {at_split:?}"
+    );
+    assert!(sk.offset(2.5).unwrap().is_empty(), "collapsed arms remain");
+    let contours = sk.offset(1.5).unwrap();
+    assert_eq!(contours.len(), 2);
+    for x in [1.5, 10.5] {
+        assert!(
+            contours.iter().any(|c| c.closed
+                && c.points.len() == 5
+                && [x, x + 2.].iter().all(|&a| [1.5, 6.5]
+                    .iter()
+                    .all(|&b| c.points.contains(&Point2::new(a, b))))),
+            "missing rectangle at x={x}: {contours:?}"
+        );
+    }
+}
+
+#[test]
+fn zero_offset_recovers_boundary_cycles() {
+    let mut xy = SQUARE.to_vec();
+    for rings in [&[0][..], &[0, 4]] {
+        let polygon = Polygon::from_flat(&xy, rings).unwrap();
+        let sk = interior_straight_skeleton(&polygon).unwrap();
+        let contours = sk.offset(0.).unwrap();
+        assert_eq!(contours.len(), rings.len());
+        for ring in xy.chunks(4) {
+            assert!(
+                contours.iter().any(|c| c.closed
+                    && c.points.len() == 5
+                    && ring
+                        .iter()
+                        .all(|&p| c.points.contains(&Point2::from_array(p)))),
+                "missing ring {ring:?}"
+            );
+        }
+        xy.extend([[3., 3.], [7., 3.], [7., 7.], [3., 7.]]);
+    }
+}
+
+#[test]
+fn exterior_rays_follow_corner_velocities() {
+    let graph = Pslg::from_flat(&SQUARE, &[[0, 1], [1, 2], [2, 3], [3, 0]], None).unwrap();
+    let sk = straight_skeleton(&graph, &Options::default()).unwrap();
+    let mut count = 0;
+    for h in sk.halfedges() {
+        if let ArcGeometry::Ray(ray) = h.geometry {
+            count += 1;
+            assert_eq!(
+                ray.direction,
+                Point2::new((ray.origin.x - 5.).signum(), (ray.origin.y - 5.).signum())
+            );
+        }
+    }
+    assert_eq!(count, 8);
+    let contours = sk.offset(1.).unwrap();
+    assert_eq!(contours.len(), 2);
+    assert!(
+        contours.iter().all(|c| c.closed),
+        "open contours: {contours:?}"
+    );
 }

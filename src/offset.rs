@@ -29,9 +29,11 @@ struct OffsetChain {
 }
 
 /// Compute offset polylines at roof height / wavefront time `time`.
+/// At an event, returns the front immediately after the topology change.
 ///
 /// # Errors
-/// Returns an error for negative or nonfinite time or a face cycle that fails to close.
+/// Returns an error for negative or nonfinite time, an unclosed face cycle,
+/// or unpaired crossings of a face.
 pub fn offset(skeleton: &Skeleton, time: f64) -> Result<Vec<OffsetPolyline>, SkeletonError> {
     if !time.is_finite() || time < 0.0 {
         return Err(SkeletonError::Offset {
@@ -62,7 +64,7 @@ fn collect_face_chains(
     pieces: &mut Vec<OffsetChain>,
 ) -> Result<(), SkeletonError> {
     let n = skeleton.halfedges.len();
-    let mut cycle: Vec<Option<(usize, Point2)>> = Vec::new();
+    let mut hits = Vec::new();
     let mut he_id = start_he;
     let mut guard = 0;
     loop {
@@ -73,36 +75,48 @@ fn collect_face_chains(
                 detail: format!("face {fi} cycle did not close"),
             });
         }
-        let hit = intersect_arc_at_time(&skeleton.halfedges[he_id].geometry, skeleton, he_id, time)
-            .map(|p| (he_id, p));
-        cycle.push(hit);
+        if let Some(p) =
+            intersect_arc_at_time(&skeleton.halfedges[he_id].geometry, skeleton, he_id, time)
+        {
+            hits.push((he_id, p));
+        }
         let next = crate::index(skeleton.halfedges[he_id].next.0);
         if next == start_he {
             break;
         }
         he_id = next;
     }
-    if cycle.is_empty() {
-        return Ok(());
+    // A horizontal slice of a roof face is collinear but may be disconnected.
+    // Pair crossings along the slice, independent of the cycle's starting edge.
+    if hits.len() % 2 != 0 {
+        return Err(SkeletonError::Offset {
+            time,
+            detail: format!("face {fi} has {} unpaired slice crossings", hits.len()),
+        });
     }
-
-    // One chain per face: every hit on the CCB, in walk order. Misses are
-    // other roof edges (input at t=0, later ridges) and do not split the
-    // wavefront. Adjacent faces join through the twins of the first/last hit.
-    let hits: Vec<(usize, Point2)> = cycle.into_iter().flatten().collect();
-    if hits.len() >= 2 {
-        let mut pts = Vec::new();
-        for (_, p) in &hits {
-            if pts.last().map_or(true, |q| *q != *p) {
-                pts.push(*p);
-            }
+    if hits.len() > 2 {
+        let (mut lo, mut hi) = (hits[0].1, hits[0].1);
+        for &(_, p) in &hits {
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
         }
-        if pts.len() >= 2 {
+        if hi.x - lo.x >= hi.y - lo.y {
+            hits.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        } else {
+            hits.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        }
+    }
+    for pair in hits.chunks_exact(2) {
+        let (start_he, a) = pair[0];
+        let (end_he, b) = pair[1];
+        if a != b {
             pieces.push(OffsetChain {
                 face: fi,
-                start_he: hits[0].0,
-                end_he: hits[hits.len() - 1].0,
-                pts,
+                start_he,
+                end_he,
+                pts: vec![a, b],
             });
         }
     }
@@ -204,10 +218,6 @@ fn join_by_twins(
     out
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "Only equal endpoint times define a level arc"
-)]
 fn intersect_arc_at_time(
     geom: &ArcGeometry,
     skeleton: &Skeleton,
@@ -220,13 +230,6 @@ fn intersect_arc_at_time(
         &skeleton.nodes[crate::index(skeleton.halfedges[crate::index(he.twin.0)].origin.0)];
 
     match geom {
-        ArcGeometry::Input(seg) => {
-            if time == 0.0 {
-                Some(seg.start)
-            } else {
-                None
-            }
-        }
         ArcGeometry::Segment(seg) => {
             let t0 = origin.time;
             let t1 = dest_node.time;
@@ -238,11 +241,9 @@ fn intersect_arc_at_time(
             } else {
                 (t1, t0, seg.end, seg.start)
             };
-            if time < t_lo || time > t_hi {
+            // Use the post-event front: include births, exclude stops and level edges.
+            if time < t_lo || time >= t_hi {
                 return None;
-            }
-            if t_hi == t_lo {
-                return Some(p_lo);
             }
             let alpha = (time - t_lo) / (t_hi - t_lo);
             Some(Point2::new(
@@ -251,7 +252,7 @@ fn intersect_arc_at_time(
             ))
         }
         ArcGeometry::Ray(ray) => {
-            let t0 = origin.time;
+            let t0 = origin.time.min(dest_node.time);
             if !t0.is_finite() || time < t0 {
                 return None;
             }
@@ -261,6 +262,6 @@ fn intersect_arc_at_time(
                 ray.origin.y + dt * ray.direction.y,
             ))
         }
-        ArcGeometry::InfinityChord => None,
+        ArcGeometry::Input(_) | ArcGeometry::InfinityChord => None,
     }
 }

@@ -180,10 +180,7 @@ fn spoke1() {
     };
     let sk = straight_skeleton(&pslg, &opts).expect("spoke-1");
     let prop = Propagator::from_pslg(&pslg, &opts).unwrap();
-    assert!(
-        prop.kt.infinite_vertex.is_some(),
-        "spoke-1 should attach CH"
-    );
+    assert!(prop.has_unbounded_hull(), "spoke-1 should attach CH");
     // C++ OBJ lists 26: 16 interior + 6 pocket + 4 face-cycle chords
     // (CH corner → pocket) created by write_obj skipping the infinite vertex.
     assert_eq!(sk.segment_count(), 22, "nodes={}", sk.node_count());
@@ -626,8 +623,7 @@ fn convex_allseq_has_unbounded_hull() {
         },
     )
     .unwrap();
-    assert!(prop.kt.infinite_vertex.is_some());
-    assert!(prop.kt.triangles.values().any(|t| t.is_unbounded));
+    assert!(prop.has_unbounded_hull());
 }
 
 #[test]
@@ -667,14 +663,9 @@ fn degree_one_interior2_events() {
     .unwrap();
     let mut times = Vec::new();
     let mut saw_t12_sof = false;
-    while let Some(spec) = prop.queue.peak().unwrap().copied() {
-        if spec.type_ == surfer2::event::CollapseType::Never {
-            break;
-        }
-        times.push((spec.time, spec.type_));
-        if spec.type_ == surfer2::event::CollapseType::SplitOrFlipRefine
-            && (spec.time - 12.0).abs() < 1e-9
-        {
+    while let Some((time, kind)) = prop.next_event().unwrap() {
+        times.push((time, kind));
+        if kind == surfer2::CollapseType::SplitOrFlipRefine && (time - 12.0).abs() < 1e-9 {
             saw_t12_sof = true;
         }
         if !prop.step().unwrap() {

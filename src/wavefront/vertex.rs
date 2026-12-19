@@ -13,11 +13,7 @@ new_key_type! { #[doc = "Stable arena handle for a vertex."] pub struct VertexId
 
 /// Cause of instantaneous motion at a wavefront junction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "Existing callers can exhaustively match this public enum"
-)]
-pub enum InfiniteSpeedType {
+pub(crate) enum InfiniteSpeedType {
     /// The vertex has ordinary finite motion.
     None,
     /// The two incident fronts oppose each other.
@@ -28,15 +24,9 @@ pub enum InfiniteSpeedType {
 
 /// Interior angle between incident wavefront edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "Existing callers can exhaustively match this public enum"
-)]
-pub enum AngleType {
+pub(crate) enum AngleType {
     /// Less than a quarter turn.
     Acute,
-    /// Exactly a quarter turn.
-    Right,
     /// Between a quarter and half a turn.
     Obtuse,
     /// Exactly half a turn.
@@ -47,7 +37,7 @@ pub enum AngleType {
 
 /// A junction tracing a trajectory between wavefront events.
 #[derive(Debug, Clone)]
-pub struct WavefrontVertex {
+pub(crate) struct WavefrontVertex {
     /// Trajectory extrapolated to time zero.
     pub pos_zero: Point2,
     /// Collapse / birth location; DCEL start. May differ from `pos_zero + t * vel`.
@@ -74,15 +64,13 @@ pub struct WavefrontVertex {
     pub is_initial: bool,
     /// Whether the junction is geometrically degenerate.
     pub is_degenerate: bool,
-    /// Whether the vertex has left the active front.
-    pub dead: bool,
     /// Source input vertex index when this is an initial kinetic vertex.
     pub source_input_vertex: Option<u32>,
 }
 
 impl WavefrontVertex {
     /// Initializes a trajectory from a birth event and incident edges.
-    pub fn new_kinetic(
+    pub(crate) fn new_kinetic(
         pos_zero: Point2,
         velocity: Point2,
         time_start: f64,
@@ -102,13 +90,12 @@ impl WavefrontVertex {
             angle: AngleType::Acute,
             is_initial: false,
             is_degenerate: false,
-            dead: false,
             source_input_vertex: None,
         }
     }
 
     /// Evaluates the trajectory at wavefront time `t`.
-    pub fn position_at(&self, t: f64) -> Point2 {
+    pub(crate) fn position_at(&self, t: f64) -> Point2 {
         if let (Some(ts), Some(p)) = (self.time_stop, self.pos_stop) {
             if t >= ts {
                 return p;
@@ -156,25 +143,25 @@ impl WavefrontVertex {
     }
 
     /// Records a terminal time and position.
-    pub fn stop(&mut self, t: f64, p: Point2) {
+    pub(crate) fn stop(&mut self, t: f64, p: Point2) {
         self.time_stop = Some(t);
         self.pos_stop = Some(p);
     }
 
     /// Whether the trajectory has a recorded stop.
-    pub fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         self.time_stop.is_some()
     }
 
     /// Whether the interior angle is at most half a turn.
     #[inline]
-    pub fn is_convex_or_straight(&self) -> bool {
+    pub(crate) fn is_convex_or_straight(&self) -> bool {
         self.angle != AngleType::Reflex
     }
 
     /// Whether the interior angle is at least half a turn.
     #[inline]
-    pub fn is_reflex_or_straight(&self) -> bool {
+    pub(crate) fn is_reflex_or_straight(&self) -> bool {
         matches!(self.angle, AngleType::Reflex | AngleType::Straight)
     }
 }

@@ -44,6 +44,7 @@ impl<P: Ord + Clone> IndexedHeap<P> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.heap.len()
     }

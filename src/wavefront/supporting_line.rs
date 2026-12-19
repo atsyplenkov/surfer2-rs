@@ -19,7 +19,7 @@ pub(crate) enum Domain {
 /// Normal points left of directed edge (u → v) and has length `weight`
 /// (unit normal × weight). Offset at time `t` is translation by `t * normal`.
 #[derive(Debug, Clone, Copy)]
-pub struct SupportingLine {
+pub(crate) struct SupportingLine {
     /// Point on the line at t=0.
     pub point: Point2,
     /// Direction u → v (not necessarily unit).
@@ -34,7 +34,7 @@ pub struct SupportingLine {
 
 impl SupportingLine {
     /// Constructs a moving line from an anchor and a nonzero direction.
-    pub fn from_point_dir(point: Point2, direction: Point2, weight: f64) -> Option<Self> {
+    pub(crate) fn from_point_dir(point: Point2, direction: Point2, weight: f64) -> Option<Self> {
         let len = direction.x.hypot(direction.y);
         if !(len > 0.0 && weight.is_finite() && weight > 0.0) {
             return None;
@@ -51,12 +51,12 @@ impl SupportingLine {
     }
 
     /// Uses the directed segment as the initial line, rejecting coincident endpoints.
-    pub fn from_segment(u: Point2, v: Point2, weight: f64) -> Option<Self> {
+    pub(crate) fn from_segment(u: Point2, v: Point2, weight: f64) -> Option<Self> {
         Self::from_point_dir(u, Point2::new(v.x - u.x, v.y - u.y), weight)
     }
 
     /// Line origin at time t (point translated by t*normal); direction unchanged.
-    pub fn point_at(self, t: f64) -> Point2 {
+    pub(crate) fn point_at(self, t: f64) -> Point2 {
         Point2::new(
             self.point.x + t * self.normal.x,
             self.point.y + t * self.normal.y,
@@ -64,7 +64,7 @@ impl SupportingLine {
     }
 
     /// Evaluate signed distance orientation of point vs line at time 0.
-    pub fn orientation_point(self, p: Point2) -> f64 {
+    pub(crate) fn orientation_point(self, p: Point2) -> f64 {
         // cross(direction, p - point)
         let dx = p.x - self.point.x;
         let dy = p.y - self.point.y;

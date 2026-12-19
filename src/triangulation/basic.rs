@@ -380,7 +380,7 @@ fn edge_on_point_set_hull(pts: &[Point2], a: Point2, b: Point2) -> bool {
 ///
 /// # Panics
 /// Panics if neighbor indices or side arrays are inconsistent with the triangles.
-pub fn select_polygon_interior(
+pub(crate) fn select_polygon_interior(
     basic: &BasicTriangulation,
 ) -> Result<Vec<usize>, TriangulationError> {
     let n = basic.triangles.len();

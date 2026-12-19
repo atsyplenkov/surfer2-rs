@@ -9,27 +9,27 @@
 
 pub mod dcel;
 pub mod error;
-/// Event queue and collapse keys. Integration tests use [`event::CollapseType`].
-pub mod event;
+mod event;
 pub mod geometry;
 pub mod input;
 pub(crate) mod numeric;
 pub(crate) mod offset;
 pub(crate) mod propagator;
 pub(crate) mod stats;
-/// CDT + kinetic triangulation. Integration tests use [`triangulation::build_basic_triangulation`].
-pub mod triangulation;
+mod triangulation;
 pub(crate) mod wavefront;
 
 pub use dcel::{
     ArcGeometry, Face, FaceId, HalfEdge, HalfEdgeId, Node, NodeId, Skeleton, SkeletonSegment,
 };
 pub use error::{InputError, PropagationError, SkeletonError, TriangulationError};
+pub use event::CollapseType;
 pub use geometry::{Point2, Ray2, Segment2};
 pub use input::{InputEdge, Polygon, Pslg};
 pub use offset::{offset, OffsetPolyline};
 pub use propagator::Propagator;
 pub use stats::Stats;
+pub use triangulation::basic::{build_basic_triangulation, BasicTriangulation};
 
 pub(crate) fn index(id: u32) -> usize {
     usize::try_from(id).expect("mesh IDs fit in a platform index")
@@ -47,6 +47,8 @@ pub(crate) fn mesh_id(index: usize) -> u32 {
 )]
 pub enum ComponentMode {
     /// Single component index (0 = left of first input edge, 1 = right, …).
+    /// Only finite triangles are propagated. A purely unbounded component
+    /// produces an empty skeleton; use an all-components mode for hull rays.
     Index(usize),
     /// All components on separate time axes (upstream `-1`).
     #[default]

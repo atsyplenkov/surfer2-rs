@@ -44,17 +44,15 @@ enum VertexLink {
 #[derive(Debug)]
 pub struct Propagator {
     /// Moving mesh and the traces accumulated so far.
-    pub kt: KineticTriangulation,
+    pub(crate) kt: KineticTriangulation,
     /// Scheduled triangle collapses and deferred updates.
-    pub queue: EventQueue,
+    queue: EventQueue,
     /// Current component's wavefront time.
-    pub time: f64,
+    time: f64,
     /// Cumulative event counters.
-    pub stats: Stats,
+    stats: Stats,
     /// Whether propagation has reached its terminal state.
-    pub finalized: bool,
-    /// When true, run topology invariants after every event (debug/tests).
-    pub check_invariants_each_step: bool,
+    finalized: bool,
     simultaneous_streak: u32,
     last_event_time: f64,
     /// C++ `last_event_component`: time may reset when the component increases.
@@ -93,7 +91,6 @@ impl Propagator {
             time: 0.0,
             stats: Stats::default(),
             finalized: false,
-            check_invariants_each_step: cfg!(debug_assertions),
             simultaneous_streak: 0,
             last_event_time: f64::NEG_INFINITY,
             last_event_component: -1,
@@ -126,7 +123,6 @@ impl Propagator {
             time: 0.0,
             stats: Stats::default(),
             finalized: false,
-            check_invariants_each_step: cfg!(debug_assertions),
             simultaneous_streak: 0,
             last_event_time: f64::NEG_INFINITY,
             last_event_component: -1,
@@ -139,6 +135,7 @@ impl Propagator {
     }
 
     /// Returns the current wavefront time, which can reset between components.
+    #[must_use]
     pub fn current_time(&self) -> f64 {
         self.time
     }
@@ -148,13 +145,27 @@ impl Propagator {
     /// # Errors
     /// Returns an error if updates or removals are pending.
     pub fn next_event_time(&self) -> Result<Option<f64>, SkeletonError> {
+        Ok(self.next_event()?.map(|(time, _)| time))
+    }
+
+    /// Returns the time and kind of the next event without advancing the front.
+    ///
+    /// # Errors
+    /// Returns an error if updates or removals are pending.
+    pub fn next_event(&self) -> Result<Option<(f64, CollapseType)>, SkeletonError> {
         if self.finalized {
             return Ok(None);
         }
         match self.queue.peak()? {
-            Some(s) if s.type_ != CollapseType::Never => Ok(Some(s.time)),
+            Some(s) if s.type_ != CollapseType::Never => Ok(Some((s.time, s.type_))),
             _ => Ok(None),
         }
+    }
+
+    /// Whether the mesh includes triangles on the unbounded side of the hull.
+    #[must_use]
+    pub fn has_unbounded_hull(&self) -> bool {
+        self.kt.infinite_vertex.is_some() && self.kt.triangles.values().any(|t| t.is_unbounded)
     }
 
     /// Borrows the accumulated propagation statistics.
@@ -222,7 +233,7 @@ impl Propagator {
             .process_pending_updates(|tidx| recompute_collapse(kt, tidx, self.time))?;
 
         // M3/M4: optional topology invariants after every event.
-        if self.check_invariants_each_step {
+        if cfg!(debug_assertions) {
             self.kt.check_invariants(self.time)?;
         }
 
@@ -620,7 +631,7 @@ impl Propagator {
         let receivers = move_constraints_to_neighbor(&mut self.kt, tid, edge_idx)?;
         for ntid in receivers {
             if self.kt.triangles[ntid].live() {
-                self.queue.needs_update(self.kt.triangles[ntid].tidx)?;
+                self.queue.needs_update(self.kt.triangles[ntid].tidx);
             }
         }
         self.constraint_collapse_part2(tid, edge_idx, time, left_sl, right_sl)
@@ -712,8 +723,8 @@ impl Propagator {
             nv.prev_vertex[1] = Some(vb);
         }
 
-        self.rewrite_star_side(tid, ccw(edge_idx), ccw, nvid)?;
-        self.rewrite_star_side(tid, cw(edge_idx), cw, nvid)?;
+        self.rewrite_star_side(tid, ccw(edge_idx), ccw, nvid);
+        self.rewrite_star_side(tid, cw(edge_idx), cw, nvid);
         // set_vertex may have written nvid into the wrong endpoint slot.
         if let (Some(eid), Some(far)) = (incoming_edge, incoming_start) {
             if let Some(e) = self.kt.edges.get_mut(eid) {
@@ -726,7 +737,7 @@ impl Propagator {
             }
         }
 
-        self.reconnect_neighbors(tid, neighbor_a, neighbor_b)?;
+        self.reconnect_neighbors(tid, neighbor_a, neighbor_b);
         if let Some(eid) = collapsing_eid {
             if let Some(e) = self.kt.edges.get_mut(eid) {
                 e.dead = true;
@@ -742,7 +753,7 @@ impl Propagator {
         tid: TriangleId,
         neighbor_a: Option<TriangleId>,
         neighbor_b: Option<TriangleId>,
-    ) -> Result<(), SkeletonError> {
+    ) {
         // Link neighbors across the dying triangle (excluding collapsed side).
         if let (Some(na), Some(nb)) = (neighbor_a, neighbor_b) {
             let idx_a = self.kt.neighbor_side(na, tid);
@@ -757,11 +768,10 @@ impl Propagator {
                     tr.invalidate_collapse();
                 }
                 if self.kt.triangles[na].live() {
-                    self.queue.needs_update(self.kt.triangles[na].tidx)?;
+                    self.queue.needs_update(self.kt.triangles[na].tidx);
                 }
             }
         }
-        Ok(())
     }
 
     fn handle_split_or_flip(
@@ -808,7 +818,7 @@ impl Propagator {
             if let Some(t) = self.kt.triangles.get_mut(tid) {
                 t.collapse_cache = Some(refined);
             }
-            self.queue.needs_update(self.kt.triangles[tid].tidx)?;
+            self.queue.needs_update(self.kt.triangles[tid].tidx);
             // Force immediate recompute by seeding
             self.queue.seed(self.kt.triangles[tid].tidx, refined);
             return Ok(());
@@ -929,15 +939,15 @@ impl Propagator {
             tr.set_dying();
         }
 
-        self.rewrite_star_side(tid, edge_idx, cw, first_successor)?;
-        self.rewrite_star_side(tid, edge_idx, ccw, second_successor)?;
+        self.rewrite_star_side(tid, edge_idx, cw, first_successor);
+        self.rewrite_star_side(tid, edge_idx, ccw, second_successor);
 
         if let Some(na) = neighbor_a {
             if let Some(i) = self.kt.neighbor_side(na, tid) {
                 self.kt.set_wavefront(na, i, nea);
                 self.schedule_leftover_collapse(na, i, first_successor, first_motion, pos, time)?;
                 if self.kt.triangles[na].live() {
-                    self.queue.needs_update(self.kt.triangles[na].tidx)?;
+                    self.queue.needs_update(self.kt.triangles[na].tidx);
                 }
             }
         }
@@ -946,7 +956,7 @@ impl Propagator {
                 self.kt.set_wavefront(nb, i, neb);
                 self.schedule_leftover_collapse(nb, i, second_successor, second_motion, pos, time)?;
                 if self.kt.triangles[nb].live() {
-                    self.queue.needs_update(self.kt.triangles[nb].tidx)?;
+                    self.queue.needs_update(self.kt.triangles[nb].tidx);
                 }
             }
         }
@@ -1328,7 +1338,7 @@ impl Propagator {
         v_idx: usize,
         turn: fn(usize) -> usize,
         new_v: VertexId,
-    ) -> Result<(), SkeletonError> {
+    ) {
         let mut cur = step_around(&self.kt, start, v_idx, turn);
         let mut guard = 0;
         while let Some((id, idx)) = cur {
@@ -1341,11 +1351,10 @@ impl Propagator {
             }
             self.kt.set_vertex(id, idx, new_v);
             if self.kt.triangles[id].live() {
-                mark_modified(&mut self.kt, Some(&mut self.queue), id, QueueEnd::Back)?;
+                mark_modified(&mut self.kt, Some(&mut self.queue), id, QueueEnd::Back);
             }
             cur = step_around(&self.kt, id, idx, turn);
         }
-        Ok(())
     }
 
     fn handle_flip(&mut self, tid: TriangleId, spec: CollapseSpec) -> Result<(), SkeletonError> {
@@ -1356,8 +1365,8 @@ impl Propagator {
             return Ok(());
         };
         do_flip(&mut self.kt, Some(&mut self.queue), tid, side)?;
-        self.mark_adjacent_update(tid)?;
-        self.mark_adjacent_update(ntid)?;
+        self.mark_adjacent_update(tid);
+        self.mark_adjacent_update(ntid);
         Ok(())
     }
 
@@ -1443,7 +1452,7 @@ impl Propagator {
             };
             raw_flip(&mut self.kt, cur.0, nidx, nid)?;
             // C++ inf-opposing: do_raw_flip then modified(n) only.
-            mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back)?;
+            mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back);
             if let Some(i) = (0..3).find(|&i| self.kt.triangles[cur.0].vertices[i] == Some(v_fast))
             {
                 cur = most_around(&self.kt, cur.0, i, cw);
@@ -1597,7 +1606,7 @@ impl Propagator {
                 }
             })?;
             raw_flip(&mut self.kt, most_cw, nidx, nid)?;
-            mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back)?;
+            mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back);
         } else {
             self.flip_weighted_fan(most_cw, idx_fast, v_fast, time)?;
         }
@@ -1785,7 +1794,7 @@ impl Propagator {
                 // Flip now: either orientation allows it, or delaying would
                 // land on the far constraint (f64 vs C++ exact positions).
                 raw_flip(&mut self.kt, flip_t, nidx, nid)?;
-                mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back)?;
+                mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back);
                 // Constraint may now sit on flip_t rather than most_cw; restart
                 // at most_cw so the exit check sees the migrated edge.
                 flip_t = most_cw;
@@ -1807,8 +1816,8 @@ impl Propagator {
             return Ok(());
         };
         do_flip(&mut self.kt, Some(&mut self.queue), tid, side)?;
-        self.mark_adjacent_update(tid)?;
-        self.mark_adjacent_update(ntid)?;
+        self.mark_adjacent_update(tid);
+        self.mark_adjacent_update(ntid);
         Ok(())
     }
 
@@ -1823,7 +1832,7 @@ impl Propagator {
             t.set_dying();
             t.tidx
         };
-        self.queue.needs_dropping(tidx)?;
+        self.queue.needs_dropping(tidx);
         if let Some(t) = self.kt.triangles.get_mut(tid) {
             t.set_dead();
         }
@@ -1839,7 +1848,7 @@ impl Propagator {
                     n.neighbors[s] = None;
                     n.invalidate_collapse();
                     if n.live() {
-                        self.queue.needs_update(n.tidx)?;
+                        self.queue.needs_update(n.tidx);
                     }
                 }
             }
@@ -1847,19 +1856,18 @@ impl Propagator {
         Ok(())
     }
 
-    fn mark_adjacent_update(&mut self, tid: TriangleId) -> Result<(), SkeletonError> {
+    fn mark_adjacent_update(&mut self, tid: TriangleId) {
         let t = &self.kt.triangles[tid];
         for &nb in t.neighbors.iter().flatten() {
             if let Some(n) = self.kt.triangles.get(nb) {
                 if n.live() {
-                    self.queue.needs_update(n.tidx)?;
+                    self.queue.needs_update(n.tidx);
                 }
             }
         }
         if t.live() {
-            self.queue.needs_update(t.tidx)?;
+            self.queue.needs_update(t.tidx);
         }
-        Ok(())
     }
 }
 

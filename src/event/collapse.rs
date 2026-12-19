@@ -12,15 +12,9 @@ use std::cmp::Ordering;
 /// Upstream `EdgeCollapseType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i16)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "Existing callers can exhaustively match this public enum"
-)]
-pub enum EdgeCollapseType {
-    /// No collapse has been computed.
-    Undefined = 1,
+pub(crate) enum EdgeCollapseType {
     /// The edge collapsed before the current time.
-    Past,
+    Past = 2,
     /// The edge has a scheduled collapse.
     Future,
     /// The endpoints coincide throughout their motion.
@@ -101,7 +95,7 @@ impl CollapseType {
 
 /// Fast-kernel collapse key (f64 time). Robust mode uses a parallel exact key.
 #[derive(Debug, Clone, Copy)]
-pub struct CollapseSpec {
+pub(crate) struct CollapseSpec {
     /// Component used for event ordering.
     pub component: i32,
     /// Kind of scheduled event.
@@ -120,7 +114,7 @@ impl CollapseSpec {
     }
 
     /// Marks a triangle as having no scheduled collapse.
-    pub fn never(component: i32) -> Self {
+    pub(crate) fn never(component: i32) -> Self {
         Self {
             component,
             type_: CollapseType::Never,
@@ -131,7 +125,7 @@ impl CollapseSpec {
     }
 
     /// Schedules an event without a side or secondary key.
-    pub fn new(component: i32, type_: CollapseType, time: f64) -> Self {
+    pub(crate) fn new(component: i32, type_: CollapseType, time: f64) -> Self {
         debug_assert!(!type_.requires_relevant_edge(), "{type_:?} requires a side");
         Self {
             component,
@@ -143,7 +137,7 @@ impl CollapseSpec {
     }
 
     /// Schedules an event on a particular triangle side.
-    pub fn with_edge(component: i32, type_: CollapseType, time: f64, edge: i8) -> Self {
+    pub(crate) fn with_edge(component: i32, type_: CollapseType, time: f64, edge: i8) -> Self {
         debug_assert!(
             type_.requires_relevant_edge(),
             "unexpected side for {type_:?}"
@@ -163,7 +157,7 @@ impl CollapseSpec {
     }
 
     /// Schedules a side event with an explicit tie breaker.
-    pub fn with_edge_secondary(
+    pub(crate) fn with_edge_secondary(
         component: i32,
         type_: CollapseType,
         time: f64,
@@ -189,7 +183,7 @@ impl CollapseSpec {
     }
 
     /// Upstream compare: component ↑, time ↑, type ↑, `secondary_key` ↓.
-    pub fn cmp_priority(&self, other: &Self) -> Ordering {
+    pub(crate) fn cmp_priority(&self, other: &Self) -> Ordering {
         debug_assert!(
             self.type_ != CollapseType::Undefined,
             "undefined left event: {self:?}"

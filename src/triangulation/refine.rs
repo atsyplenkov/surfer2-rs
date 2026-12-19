@@ -45,12 +45,12 @@ pub(crate) fn mark_modified(
     mut queue: Option<&mut EventQueue>,
     tid: TriangleId,
     end: QueueEnd,
-) -> Result<(), SkeletonError> {
+) {
     use crate::triangulation::kinetic::ccw;
 
     kt.put_on_check_refinement(tid, matches!(end, QueueEnd::Front));
     let Some(t) = kt.triangles.get(tid) else {
-        return Ok(());
+        return;
     };
     let tidx = t.tidx;
     let live = t.live();
@@ -63,7 +63,7 @@ pub(crate) fn mark_modified(
     };
     if live {
         if let Some(q) = queue.as_deref_mut() {
-            q.needs_update(tidx)?;
+            q.needs_update(tidx);
         }
     }
     // C++ `modified`: also invalidate unbounded neighbor(ccw(inf)).
@@ -73,12 +73,11 @@ pub(crate) fn mark_modified(
                 n.invalidate_collapse();
                 let ntidx = n.tidx;
                 if let Some(q) = queue {
-                    q.needs_update(ntidx)?;
+                    q.needs_update(ntidx);
                 }
             }
         }
     }
-    Ok(())
 }
 
 /// C++ `do_flip`: raw flip, then `modified(t, true)` and `modified(n)`.
@@ -94,8 +93,8 @@ pub(crate) fn do_flip(
         }
     })?;
     raw_flip(kt, tid, side, ntid)?;
-    mark_modified(kt, queue.as_deref_mut(), tid, QueueEnd::Front)?;
-    mark_modified(kt, queue, ntid, QueueEnd::Back)?;
+    mark_modified(kt, queue.as_deref_mut(), tid, QueueEnd::Front);
+    mark_modified(kt, queue, ntid, QueueEnd::Back);
     Ok(())
 }
 
@@ -181,8 +180,8 @@ pub(crate) fn refine_triangulation(
         let _ = raw_flip(kt, tid, ri, nid);
         return Ok(());
     }
-    mark_modified(kt, queue.as_deref_mut(), tid, QueueEnd::Front)?;
-    mark_modified(kt, queue, nid, QueueEnd::Back)?;
+    mark_modified(kt, queue.as_deref_mut(), tid, QueueEnd::Front);
+    mark_modified(kt, queue, nid, QueueEnd::Back);
     Ok(())
 }
 

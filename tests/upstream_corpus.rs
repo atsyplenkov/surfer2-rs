@@ -5,7 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use support::graphml::{read_graphml_path, BitsRecord};
-use surfer2::triangulation::build_basic_triangulation;
+use surfer2::build_basic_triangulation;
 
 fn upstream_test_data() -> PathBuf {
     std::env::var_os("SURFER2_TEST_DATA")

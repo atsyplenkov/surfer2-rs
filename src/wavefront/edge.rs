@@ -14,7 +14,7 @@ new_key_type! { #[doc = "Stable arena handle for a edge."] pub struct EdgeId; }
 
 /// A moving constraint bounding a kinetic triangle.
 #[derive(Debug, Clone)]
-pub struct WavefrontEdge {
+pub(crate) struct WavefrontEdge {
     /// Handles of the two moving endpoints.
     pub endpoints: [VertexId; 2],
     /// Line that drives the edge's motion.
@@ -39,7 +39,7 @@ impl WavefrontEdge {
         clippy::fn_params_excessive_bools,
         reason = "Changing the published flag type would break existing callers"
     )]
-    pub fn new(
+    pub(crate) fn new(
         endpoints: [VertexId; 2],
         supporting_line: SupportingLine,
         skeleton_face: u32,

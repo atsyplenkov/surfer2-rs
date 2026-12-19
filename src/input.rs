@@ -55,11 +55,6 @@ impl Pslg {
         Ok(Self { vertices, edges })
     }
 
-    /// Already-validated clone; `Polygon::new` already ran `validate_pslg`.
-    pub(crate) fn from_validated(vertices: Vec<Point2>, edges: Vec<InputEdge>) -> Self {
-        Self { vertices, edges }
-    }
-
     /// Builds a graph from indexed edges, defaulting omitted weights to one.
     ///
     /// # Errors
@@ -124,10 +119,7 @@ impl Pslg {
 /// odd-parity region of the constraint arrangement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polygon {
-    /// All vertices in order: exterior then holes.
-    vertices: Vec<Point2>,
-    /// Edge list derived from rings (closed, last→first).
-    edges: Vec<InputEdge>,
+    graph: Pslg,
     /// `ring_offsets[i]` = start vertex index of ring i; final sentinel = vertex count.
     ring_offsets: Vec<usize>,
 }
@@ -160,7 +152,6 @@ impl Polygon {
         let mut min = 0;
         for (index, &offset) in ring_offsets.iter().enumerate() {
             let max = if index == 0 { 0 } else { xy.len() };
-            min = offset;
             if !(min..=max).contains(&offset) {
                 return Err(InputError::InvalidRingOffset {
                     index,
@@ -169,6 +160,7 @@ impl Polygon {
                     max,
                 });
             }
+            min = offset;
         }
         let mut rings = Vec::with_capacity(offsets.len() - 1);
         for w in offsets.windows(2) {
@@ -185,13 +177,13 @@ impl Polygon {
     /// Returns the exterior vertices followed by each hole's vertices.
     #[inline]
     pub fn vertices(&self) -> &[Point2] {
-        &self.vertices
+        self.graph.vertices()
     }
 
     /// Returns ring edges including the closing edge of each ring.
     #[inline]
     pub fn edges(&self) -> &[InputEdge] {
-        &self.edges
+        self.graph.edges()
     }
 
     /// Returns ring starts followed by the total vertex count.
@@ -212,15 +204,10 @@ impl Polygon {
         self.ring_count().saturating_sub(1)
     }
 
-    /// View as a PSLG (shared topology; weight 1 on every edge).
-    ///
-    /// # Errors
-    /// Conversion is infallible because the rings have already been validated.
-    pub fn as_pslg(&self) -> Result<Pslg, InputError> {
-        Ok(Pslg::from_validated(
-            self.vertices.clone(),
-            self.edges.clone(),
-        ))
+    /// Borrows the validated ring graph with unit edge weights.
+    #[must_use]
+    pub fn as_pslg(&self) -> &Pslg {
+        &self.graph
     }
 }
 
@@ -264,7 +251,7 @@ fn from_rings(mut rings: Vec<Vec<Point2>>) -> Result<Polygon, InputError> {
         ring_offsets.push(vertices.len());
     }
 
-    validate_pslg(&vertices, &edges)?;
+    let graph = Pslg::new(vertices, edges)?;
     // At a point contact the shared corner is on both boundaries. Probe
     // off the contact regardless of where either ring starts.
     if rings.len() > 1 {
@@ -281,8 +268,7 @@ fn from_rings(mut rings: Vec<Vec<Point2>>) -> Result<Polygon, InputError> {
     }
 
     Ok(Polygon {
-        vertices,
-        edges,
+        graph,
         ring_offsets,
     })
 }
@@ -391,15 +377,9 @@ mod tests {
             vec![],
         )
         .unwrap();
-        assert_eq!(poly.vertex_count_via(), 4);
+        assert_eq!(poly.as_pslg().vertex_count(), 4);
         assert_eq!(poly.edges().len(), 4);
         assert_eq!(poly.hole_count(), 0);
-    }
-
-    impl Polygon {
-        fn vertex_count_via(&self) -> usize {
-            self.vertices().len()
-        }
     }
 
     #[test]

@@ -103,14 +103,14 @@ impl Propagator {
     /// # Errors
     /// Returns an error if triangulation, component selection or event initialization fails.
     pub fn from_polygon(polygon: &Polygon) -> Result<Self, SkeletonError> {
-        let pslg = polygon.as_pslg()?;
-        let basic = build_basic_triangulation(&pslg)?;
+        let pslg = polygon.as_pslg();
+        let basic = build_basic_triangulation(pslg)?;
         let interior = select_polygon_interior(&basic)?;
         // Component of interior faces — restrict to that component id (usually 0 or 1).
         let comp = basic.components[interior[0]].unwrap_or(0);
         let mut kt = initialize_kinetic(
             &basic,
-            &pslg,
+            pslg,
             i32::try_from(comp).map_err(|_| TriangulationError::RegionClassification)?,
             Some(&interior),
         )?;

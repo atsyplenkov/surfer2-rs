@@ -516,8 +516,7 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let pslg = poly.as_pslg().unwrap();
-        let basic = build_basic_triangulation(&pslg).unwrap();
+        let basic = build_basic_triangulation(poly.as_pslg()).unwrap();
         assert!(basic.triangles.len() >= 2);
         let interior = select_polygon_interior(&basic).unwrap();
         assert!(!interior.is_empty());
@@ -545,8 +544,8 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let a = build_basic_triangulation(&cw.as_pslg().unwrap()).unwrap();
-        let b = build_basic_triangulation(&ccw.as_pslg().unwrap()).unwrap();
+        let a = build_basic_triangulation(cw.as_pslg()).unwrap();
+        let b = build_basic_triangulation(ccw.as_pslg()).unwrap();
         let ia = select_polygon_interior(&a).unwrap();
         let ib = select_polygon_interior(&b).unwrap();
         assert_eq!(ia.len(), ib.len());
@@ -559,7 +558,7 @@ mod tests {
             &[0],
         )
         .unwrap();
-        let basic = build_basic_triangulation(&poly.as_pslg().unwrap()).unwrap();
+        let basic = build_basic_triangulation(poly.as_pslg()).unwrap();
         let interior = select_polygon_interior(&basic).unwrap();
         assert_eq!(interior.len(), 3);
         let component = basic.components[interior[0]];
@@ -585,7 +584,7 @@ mod tests {
             &[0, 5],
         )
         .unwrap();
-        let basic = build_basic_triangulation(&poly.as_pslg().unwrap()).unwrap();
+        let basic = build_basic_triangulation(poly.as_pslg()).unwrap();
         let mut present = vec![false; poly.edges().len()];
         for &edge in basic.constraints.iter().flatten().flatten() {
             present[crate::index(edge)] = true;

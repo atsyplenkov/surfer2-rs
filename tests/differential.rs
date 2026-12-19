@@ -779,8 +779,7 @@ fn fuzz_invalid_inputs_no_panic() {
     .unwrap();
     let _ = interior_straight_skeleton(&poly);
     let _ = interior_straight_skeleton(&poly);
-    let pslg = poly.as_pslg().unwrap();
-    let _ = straight_skeleton(&pslg, &Options::default());
+    let _ = straight_skeleton(poly.as_pslg(), &Options::default());
 }
 
 #[test]

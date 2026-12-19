@@ -7,7 +7,6 @@ rust-version = "1.81"
 license = "GPL-3.0-or-later"
 description = "Headless straight-skeleton engine: a source-derived Rust port of cgalab/surfer2"
 repository = "https://github.com/atsyplenkov/surfer2-rs"
-homepage = "https://github.com/atsyplenkov/surfer2-rs"
 documentation = "https://docs.rs/surfer2"
 readme = "README.md"
 keywords = ["straight-skeleton", "geometry", "polygon", "offset"]

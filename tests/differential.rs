@@ -62,8 +62,7 @@ fn differential_fast_convex_small() {
         match sk {
             Ok(sk) => {
                 let segs: Vec<_> = sk.finite_segments().collect();
-                let pts: Vec<Point2> = g.vertices.clone();
-                let tol = differential_tol(&pts);
+                let tol = differential_tol(&g.vertices);
                 let b: Vec<_> = osegs
                     .iter()
                     .map(|s| (s.start, s.end, s.start_time, s.end_time))

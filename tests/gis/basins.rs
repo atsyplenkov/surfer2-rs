@@ -32,10 +32,6 @@ fn supports(sk: &Skeleton, s: SkeletonSegment) -> [usize; 2] {
     edges
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "The exported segment must carry its node’s exact event time"
-)]
 fn check_basin(xy: &[[f64; 2]], offsets: &[usize]) -> Skeleton {
     let polygon = Polygon::from_flat(xy, offsets).expect("valid polygon rings");
     let sk = skeleton_graph(&polygon);
@@ -110,7 +106,7 @@ fn check_basin(xy: &[[f64; 2]], offsets: &[usize]) -> Skeleton {
         ] {
             let n = &sk.nodes()[crate::support::index(node.0)];
             assert_eq!(n.point, Some(p), "node position for {node:?}");
-            assert_eq!(n.time, time, "node time for {node:?}");
+            assert_eq!(n.time.to_bits(), time.to_bits(), "node time for {node:?}");
             for i in supports(&sk, s) {
                 let [a, b] = polygon.edges()[i].vertices.map(|i| polygon.vertices()[i]);
                 let dist = ((p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)).abs()

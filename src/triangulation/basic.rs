@@ -519,7 +519,7 @@ mod tests {
         let basic = build_basic_triangulation(poly.as_pslg()).unwrap();
         assert!(basic.triangles.len() >= 2);
         let interior = select_polygon_interior(&basic).unwrap();
-        assert!(!interior.is_empty());
+        assert_eq!(interior.len(), 2, "both square triangles are interior");
     }
 
     #[test]

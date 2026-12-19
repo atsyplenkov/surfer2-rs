@@ -251,10 +251,6 @@ fn unit_square_interior_skeleton_smoke() {
 }
 
 #[test]
-#[expect(
-    clippy::float_cmp,
-    reason = "Offset time is copied directly from the request"
-)]
 fn offset_rejects_bad_time_and_does_not_panic() {
     // Provenance: documented public API contract — negative / non-finite times
     // reject; finite t ≥ 0 returns finite polylines tagged with that time. Not
@@ -269,7 +265,7 @@ fn offset_rejects_bad_time_and_does_not_panic() {
     for t in [0.0, 0.25, 0.5, 1.0, 2.0] {
         let offs = sk.offset(t).expect("offset");
         for p in &offs {
-            assert_eq!(p.time, t, "offset time");
+            assert_eq!(p.time.to_bits(), t.to_bits(), "offset time");
             assert!(p.points.len() >= 2);
             assert!(p.points.iter().all(|q| q.is_finite()));
         }

@@ -222,10 +222,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::float_cmp,
-        reason = "Translation must preserve every coefficient exactly"
-    )]
     fn translated_small_triangle_keeps_determinant_coefficients() {
         let origin = [524_288.0, 8_388_608.0];
         let points = [[0.0, 0.0], [0.015_625, 0.0], [0.0, 0.015_625]];
@@ -247,7 +243,7 @@ mod tests {
             translated[2],
             velocities[2],
         );
-        assert_eq!(global.c, local.c);
+        assert_eq!(global.c.map(f64::to_bits), local.c.map(f64::to_bits));
     }
 
     #[test]

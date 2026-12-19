@@ -1997,10 +1997,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[expect(
-        clippy::float_cmp,
-        reason = "The scale selector must return the exact configured threshold"
-    )]
     fn junction_eps_uses_extent_not_origin() {
         let unit = [Point2::new(-1.5, -0.95), Point2::new(0.2, 0.4)];
         let shifted = [
@@ -2008,20 +2004,20 @@ mod tests {
             Point2::new(0.2 + 1000.0, 0.4 + 1000.0),
         ];
         assert_eq!(
-            junction_eps_from_coords(unit.into_iter()),
-            JUNCTION_EPS_UNIT
+            junction_eps_from_coords(unit.into_iter()).to_bits(),
+            JUNCTION_EPS_UNIT.to_bits()
         );
         assert_eq!(
-            junction_eps_from_coords(shifted.into_iter()),
-            JUNCTION_EPS_UNIT
+            junction_eps_from_coords(shifted.into_iter()).to_bits(),
+            JUNCTION_EPS_UNIT.to_bits()
         );
         let utm = [
             Point2::new(535_525.0, 7_023_032.0),
             Point2::new(549_793.0, 7_050_954.0),
         ];
         assert_eq!(
-            junction_eps_from_coords(utm.into_iter()),
-            JUNCTION_EPS_METRE
+            junction_eps_from_coords(utm.into_iter()).to_bits(),
+            JUNCTION_EPS_METRE.to_bits()
         );
     }
 }

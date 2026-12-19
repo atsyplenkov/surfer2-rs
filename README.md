@@ -22,9 +22,9 @@ Offsetting large lake polygons with Surfer2 previously meant building the C++ to
 ## Features
 
 * Interior straight skeletons of polygons with holes ([`Polygon`](https://docs.rs/surfer2/latest/surfer2/input/struct.Polygon.html)) and straight skeletons of general planar straight-line graphs (`Pslg`);
-* Offset polylines at any wavefront time;
+* Offset polylines at any non-negative finite wavefront time, using the post-event front at an exact event time;
 * Multiplicative edge weights (upstream's `edge-weight` attribute);
-* Component selection: a single component, all components sequentially, or all simultaneously;
+* Component selection: a single component (finite triangles only), all components sequentially, or all simultaneously. Use an all-components mode to include exterior rays;
 * Pure safe Rust — zero `unsafe` blocks, dependency-light (`slotmap`, `spade`, `robust`, `thiserror`, `rustc-hash`);
 
 ## Example usage
@@ -62,7 +62,7 @@ Work in progress toward source-level behavioral compatibility with the upstream 
 | lake9706 (4372 segs) | **11.4 ms** | ~81 ms (full process: GraphML in, OBJ out) | ~35.6 ms |
 | lake10623 (31330 segs) | **118 ms** | crashes while building the DCEL | ~1675 ms |
 
-Criterion measured this crate's skeleton construction on an Intel Core i7-10875H on 2026-12-18, excluding file I/O. The other implementations' timings are from 2026-08-23 on the same host. To repeat the Rust measurements on Linux:
+Criterion measured this crate's skeleton construction from validated polygons on an Intel Core i7-10875H on 2026-12-18. The other implementations' timings are from 2026-08-23 on the same host. The `input/` benchmarks measure `Polygon::from_flat`, and `end_to_end/` includes both input validation and skeleton construction. All Rust benchmarks exclude file I/O. To repeat the Rust measurements on Linux:
 
 ```bash
 taskset -c 3 cargo bench --locked --bench magadan -- --sample-size 20 --measurement-time 3 --warm-up-time 1

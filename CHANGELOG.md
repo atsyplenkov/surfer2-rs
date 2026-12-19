@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Breaking changes
+
+- `Polygon::as_pslg()` now returns `&Pslg` instead of `Result<Pslg, InputError>`. Remove `?` and pass the result directly to `straight_skeleton`. Clone the graph only if it must outlive the polygon.
+- `Propagator` fields are private. Use `current_time()`, `stats()`, `next_event()` and `has_unbounded_hull()` to inspect propagation. Per-event invariant checks follow the build's debug assertions.
+- The `event` and `triangulation` modules are private. Import `CollapseType`, `BasicTriangulation` and `build_basic_triangulation` from `surfer2` directly.
+- `InputError` and `TriangulationError` are non-exhaustive. Add a fallback arm to exhaustive matches. Malformed weight counts, invalid ring offsets and coincident constraints now have distinct errors.
+
+### Fixed
+
+- `Propagator::finish()` processes all remaining events. Failed priority updates retain pending work.
+- Offset contours preserve disconnected pieces of a face, recover polygon boundaries at time zero and use the post-event front at exact event times.
+- Exterior rays use the traced vertex's velocity on both halfedges.
+- Triangulation rejects edges that would overwrite one another after coincident vertices merge.
+
+### Performance
+
+- Polygon propagation borrows its validated graph. Crossing validation now filters candidate edge pairs by overlapping bounds before testing orientation.
+
 ## [0.1.1] - 2026-12-18
 
 ### Fixed

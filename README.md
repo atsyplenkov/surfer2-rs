@@ -57,15 +57,33 @@ Work in progress toward source-level behavioral compatibility with the upstream 
 
 ## Performance
 
-| Polygon geometry (number of segments) | This crate (Rust) | Upstream Surfer2 (Cpp) | [lizelive/straight-skeleton](https://github.com/lizelive/straight-skeleton) (Rust) |
-|---|---|---|---:|
-| lake9706 (4372 segs) | **11.4 ms** | ~81 ms (full process: GraphML in, OBJ out) | ~35.6 ms |
-| lake10623 (31330 segs) | **118 ms** | crashes while building the DCEL | ~1675 ms |
+### Magadan lake polygons
 
-Criterion measured this crate's skeleton construction from validated polygons on an Intel Core i7-10875H on 2026-12-18. The other implementations' timings are from 2026-08-23 on the same host. The `input/` benchmarks measure `Polygon::from_flat`, and `end_to_end/` includes both input validation and skeleton construction. All Rust benchmarks exclude file I/O. To repeat the Rust measurements on Linux:
+| Polygon | Vertices | Holes | Skeleton segments | Input validation | Skeleton | End-to-end |
+|---|---:|---:|---:|---:|---:|---:|
+| lake9706 | 2,144 | 29 | 4,372 | 0.51 ms | 13.7 ms | 12.8 ms |
+| lake10623 | 15,365 | 201 | 31,330 | 8.71 ms | 131 ms | 152 ms |
+
+Input validation measures `Polygon::from_flat`. Skeleton construction starts with a validated polygon and includes counting the finite segments. End-to-end measures both operations together. Criterion times each case independently, so the columns need not add up. On lake9706, the end-to-end estimate was lower than the skeleton-only estimate in all three runs.
+
+### Comparison with other implementations
+
+| Polygon | This crate (Rust) | Upstream Surfer2 (C++ double) | [lizelive/straight-skeleton](https://github.com/lizelive/straight-skeleton) (Rust) |
+|---|---:|---|---:|
+| lake9706 | **13.7 ms** | ~81 ms | ~35.6 ms |
+| lake10623 | **131 ms** | Crashed during DCEL construction | ~1,675 ms |
+
+This comparison uses the skeleton column above. The other implementations were measured on the same Intel Core i7-10875H on 2026-08-23. The C++ timing includes reading GraphML and writing OBJ. Both Rust benchmarks exclude file I/O.
+
+### Reproducing the measurements
+
+For this crate, each value is the median of three Criterion point estimates measured on 2026-12-20 at commit `fbdfa81` on the same CPU. The [benchmark](benches/magadan.rs) sets 20 samples and a 30-second measurement target for `lake10623/skeleton`. To repeat the three runs on Linux:
 
 ```bash
-taskset -c 3 cargo bench --locked --bench magadan -- --sample-size 20 --measurement-time 3 --warm-up-time 1
+for run in 1 2 3; do
+  CRITERION_HOME="target/criterion/run-$run" taskset -c 3 cargo bench --locked --bench magadan -- \
+    --sample-size 50 --measurement-time 15 --warm-up-time 3 --noplot
+done
 ```
 
 ## License and Attribution

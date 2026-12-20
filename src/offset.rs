@@ -111,14 +111,14 @@ fn collect_face_chains(
     for pair in hits.chunks_exact(2) {
         let (start_he, a) = pair[0];
         let (end_he, b) = pair[1];
-        if a != b {
-            pieces.push(OffsetChain {
-                face: fi,
-                start_he,
-                end_he,
-                pts: vec![a, b],
-            });
-        }
+        // Distinct crossings can round to the same point just before a
+        // collapse. Keep both twin links without emitting a duplicate point.
+        pieces.push(OffsetChain {
+            face: fi,
+            start_he,
+            end_he,
+            pts: if a == b { vec![a] } else { vec![a, b] },
+        });
     }
     Ok(())
 }

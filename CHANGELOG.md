@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Propagator::finish()` processes all remaining events. Failed priority updates retain pending work.
 - Offset contours preserve disconnected pieces of a face, recover polygon boundaries at time zero and use the post-event front at exact event times.
+- Offset contours stay closed when two crossings round to the same point just before an edge collapses.
 - Exterior rays use the traced vertex's velocity on both halfedges.
 - Triangulation rejects edges that would overwrite one another after coincident vertices merge.
 

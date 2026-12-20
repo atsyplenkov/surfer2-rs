@@ -8,6 +8,29 @@ use surfer2::{
 const SQUARE: [[f64; 2]; 4] = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
 
 #[test]
+fn offset_stays_closed_at_collinear_vertex() {
+    let xy = [
+        [500_000., 6_000_000.],
+        [499_996., 6_000_003.],
+        [499_984., 6_000_012.],
+        [500_042., 6_000_056.],
+    ];
+    let polygon = Polygon::from_flat(&xy, &[0]).unwrap();
+    let sk = interior_straight_skeleton(&polygon).unwrap();
+    for time in [4.99, 5., 5.01] {
+        let contours = sk.offset(time).unwrap();
+        assert_eq!(contours.len(), 1);
+        assert!(contours[0].closed, "open at {time}: {contours:?}");
+        let points = &contours[0].points;
+        assert_eq!(points.first(), points.last());
+        assert!(
+            points.windows(2).all(|pair| pair[0] != pair[1]),
+            "duplicate point at {time}: {points:?}"
+        );
+    }
+}
+
+#[test]
 fn malformed_arrays_report_the_offending_count_or_offset() {
     assert_eq!(
         Pslg::from_flat(&SQUARE, &[[0, 1]], Some(&[])).unwrap_err(),

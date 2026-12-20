@@ -80,3 +80,201 @@ fn adjacent_holes_keep_both_cycles() {
     ];
     check(&points, &[0, 4, 8, 12], 19);
 }
+
+#[test]
+fn rotated_l_has_one_shared_stop() {
+    let points = [
+        [0., 0.],
+        [6., 8.],
+        [-2., 14.],
+        [-5., 10.],
+        [-9., 13.],
+        [-12., 9.],
+    ];
+    check(&points, &[0, 6], 8);
+}
+
+#[test]
+fn rotated_holes_keep_all_corner_traces() {
+    let points = [
+        [0., 0.],
+        [7., 7.],
+        [3., 11.],
+        [-4., 4.],
+        [2., 4.],
+        [3., 5.],
+        [1., 7.],
+        [0., 6.],
+        [4., 6.],
+        [5., 7.],
+        [3., 9.],
+        [2., 8.],
+    ];
+    check(&points, &[0, 4, 8, 12], 21);
+}
+
+#[test]
+fn parallel_supports_do_not_flip_back_and_forth() {
+    let points = [
+        [0., 0.],
+        [3., 3.],
+        [-4., 10.],
+        [-7., 7.],
+        [-1., 3.],
+        [0., 4.],
+        [-1., 5.],
+        [-2., 4.],
+    ];
+    check(&points, &[0, 4, 8], 16);
+}
+
+#[test]
+fn rotated_frame_preserves_the_left_ridge() {
+    let points = [
+        [0., 0.],
+        [8., 8.],
+        [1., 15.],
+        [-7., 7.],
+        [0., 6.],
+        [1., 7.],
+        [0., 8.],
+        [-1., 7.],
+    ];
+    let sk = check(&points, &[0, 4, 8], 14);
+    let a = surfer2::Point2::new(0., 3.);
+    let b = surfer2::Point2::new(-4., 7.);
+    assert!(
+        sk.finite_segments().any(|arc| {
+            (arc.start.distance_to(a) < 1e-12 && arc.end.distance_to(b) < 1e-12)
+                || (arc.start.distance_to(b) < 1e-12 && arc.end.distance_to(a) < 1e-12)
+        }),
+        "missing ridge between simultaneous stops"
+    );
+}
+
+#[test]
+fn rotated_frame_has_complete_faces() {
+    let points = [
+        [0., 0.],
+        [21., 28.],
+        [9., 37.],
+        [-12., 9.],
+        [5., 15.],
+        [8., 19.],
+        [4., 22.],
+        [1., 18.],
+    ];
+    check(&points, &[0, 4, 8], 14);
+}
+
+#[test]
+fn subthreshold_trace_keeps_its_incident_ridges_connected() {
+    let points = [
+        [0., 0.],
+        [4., 4.],
+        [1., 7.],
+        [-3., 3.],
+        [0., 2.],
+        [1., 3.],
+        [0., 4.],
+        [-1., 3.],
+    ];
+    check(&points, &[0, 4, 8], 14);
+}
+
+#[test]
+fn adjacent_event_times_share_the_same_junction() {
+    let points = [
+        [0., 0.],
+        [6., 6.],
+        [1., 11.],
+        [-5., 5.],
+        [0., 2.],
+        [1., 3.],
+        [-2., 6.],
+        [-3., 5.],
+        [2., 4.],
+        [3., 5.],
+        [0., 8.],
+        [-1., 7.],
+    ];
+    check(&points, &[0, 4, 8, 12], 21);
+}
+
+#[test]
+fn rotated_l_joins_all_four_traces_at_the_final_stop() {
+    let points = [
+        [0., 0.],
+        [4., 6.],
+        [-2., 10.],
+        [-4., 7.],
+        [-7., 9.],
+        [-9., 6.],
+    ];
+    let sk = check(&points, &[0, 6], 8);
+    let stop = surfer2::Point2::new(-1., 5.);
+    assert_eq!(
+        sk.finite_segments()
+            .filter(|a| a.end.distance_to(stop) < 1e-12)
+            .count(),
+        4,
+        "all four trajectories should end at the same junction"
+    );
+}
+
+#[test]
+fn rotated_holes_do_not_create_a_microscopic_ridge() {
+    let points = [
+        [0., 0.],
+        [25., 60.],
+        [-11., 75.],
+        [-36., 15.],
+        [-7., 17.],
+        [-2., 29.],
+        [-14., 34.],
+        [-19., 22.],
+        [3., 41.],
+        [8., 53.],
+        [-4., 58.],
+        [-9., 46.],
+    ];
+    check(&points, &[0, 4, 8, 12], 19);
+}
+
+#[test]
+fn rounded_birth_and_stop_keep_both_hole_cycles() {
+    let points = [
+        [100., -100.],
+        [166., 43.],
+        [127., 61.],
+        [61., -82.],
+        [111., -42.],
+        [117., -29.],
+        [104., -23.],
+        [98., -36.],
+        [123., -16.],
+        [129., -3.],
+        [116., 3.],
+        [110., -10.],
+    ];
+    check(&points, &[0, 4, 8, 12], 23);
+}
+
+#[test]
+fn long_arm_does_not_erase_a_short_ridge() {
+    let width = f64::from_bits(2_f64.to_bits() + 16);
+    let points = [
+        [0., 0.],
+        [width, 0.],
+        [width, 2.],
+        [1., 2.],
+        [1., 500.],
+        [0., 500.],
+    ];
+    let sk = check(&points, &[0, 6], 9);
+    assert!(
+        sk.finite_segments()
+            .any(|a| a.start.distance_to(a.end).to_bits() == (width - 2.).to_bits()),
+        "the nearly square base has a ridge across its excess width"
+    );
+}

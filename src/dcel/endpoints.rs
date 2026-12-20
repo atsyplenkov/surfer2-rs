@@ -170,6 +170,15 @@ impl EndpointUf {
             }
             if let (Some(time), Some(point)) = (v.time_stop, v.pos_stop) {
                 if time.is_finite() && point.is_finite() {
+                    // Only join the two ends of the same newborn trace.
+                    // A genuine ridge can have identical rounded event times.
+                    let roundoff = crate::geometry::unit_speed_roundoff(time);
+                    if kt.bounded_unit_speed()
+                        && (time - v.time_start).abs() <= roundoff
+                        && point.distance_to(v.pos_start) <= super::MIN_SEGMENT_LENGTH.max(roundoff)
+                    {
+                        uf.union(EndKey::start(id), EndKey::stop(id));
+                    }
                     event_ends
                         .entry(time.to_bits())
                         .or_default()

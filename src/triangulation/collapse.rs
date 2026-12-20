@@ -454,8 +454,11 @@ fn leftover_constraint_already_a_point(
 
 /// C++ `get_time_vertex_on_supporting_line`.
 fn time_vertex_on_supporting_line(v: &WavefrontVertex, e: SupportingLine) -> Option<f64> {
-    let nx = -e.direction.y;
-    let ny = e.direction.x;
+    // Parallel edges of different lengths must use the same normal scale:
+    // rounding simultaneous hits to different times can flip a spoke back.
+    let scale = e.direction.x.abs().max(e.direction.y.abs());
+    let nx = -e.direction.y / scale;
+    let ny = e.direction.x / scale;
     let pqx = v.pos_zero.x - e.point.x;
     let pqy = v.pos_zero.y - e.point.y;
     let scaled_distance = pqx * nx + pqy * ny;

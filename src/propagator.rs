@@ -131,7 +131,13 @@ impl Propagator {
     }
 
     fn same_stop(&self, a: Point2, b: Point2) -> bool {
-        a.distance_to(b) <= self.junction_eps
+        let tolerance = if self.kt.bounded_unit_speed() {
+            self.junction_eps
+                .max(crate::geometry::unit_speed_roundoff(self.time))
+        } else {
+            self.junction_eps
+        };
+        a.distance_to(b) <= tolerance
     }
 
     /// Returns the current wavefront time, which can reset between components.

@@ -127,7 +127,13 @@ pub(crate) fn intersection_velocity(
         clippy::float_cmp,
         reason = "Equal-speed and unit-speed formulas require exact input weights"
     )]
-    let vel = if near_parallel && dot > 0.0 && a.weight == b.weight {
+    let vel = if domain == Domain::Bounded && a.weight == 1.0 && b.weight == 1.0 && dot == 0.0 {
+        // At a right angle the velocity is the sum of perpendicular unit
+        // normals. Rotate the first one so cancelling components stay zero
+        // even when the edges have different lengths.
+        let turn = (u.x * v.y - u.y * v.x).signum();
+        Point2::new(u.x - turn * u.y, u.y + turn * u.x)
+    } else if near_parallel && dot > 0.0 && a.weight == b.weight {
         // The sum of normals has dot product 1 + cos(theta) with
         // each normal. This avoids a small divisor for like directions.
         let scale = a.weight / (1.0 + dot);

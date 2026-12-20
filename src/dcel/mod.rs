@@ -101,6 +101,8 @@ pub struct Face {
     pub halfedge: Option<HalfEdgeId>,
 }
 
+const MIN_SEGMENT_LENGTH: f64 = 1e-15;
+
 /// Finite skeleton segment for public iteration (non-input arcs once each).
 /// [`Skeleton::finite_segments`] uses the same coordinates for a shared node.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -201,7 +203,7 @@ impl Skeleton {
                     return false;
                 }
                 let len = s.start.distance_to(s.end);
-                len > 1e-15 && len <= max_len
+                len > MIN_SEGMENT_LENGTH && len <= max_len
             })
     }
 

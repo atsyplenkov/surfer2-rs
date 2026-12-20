@@ -5,6 +5,12 @@
 
 use crate::error::InputError;
 
+/// At unit speed, elapsed time is also the distance the support has moved.
+/// Allow rounding in both trajectory evaluations without scaling by distant edges.
+pub(crate) fn unit_speed_roundoff(time: f64) -> f64 {
+    8.0 * f64::EPSILON * time
+}
+
 /// Finite 2D point with projected coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point2 {

@@ -261,6 +261,44 @@ fn rounded_birth_and_stop_keep_both_hole_cycles() {
 }
 
 #[test]
+fn translated_holes_keep_the_shared_ridge_connected() {
+    for (height, count) in [(1., 23), (2., 21)] {
+        let top = height + 2.;
+        let points = [
+            [0., 0.],
+            [11., 0.],
+            [11., top],
+            [0., top],
+            [4., 1.],
+            [5., 1.],
+            [5., top - 1.],
+            [4., top - 1.],
+            [6., 1.],
+            [7., 1.],
+            [7., top - 1.],
+            [6., top - 1.],
+        ]
+        .map(|[x, y]| [100. + 20. * x - 21. * y, -100. + 21. * x + 20. * y]);
+        let sk = check(&points, &[0, 4, 8, 12], count);
+        let junction = surfer2::Point2::new(199.5, 25.5);
+        let mut incident = HashSet::new();
+        for arc in sk.finite_segments() {
+            if arc.start.distance_to(junction) < 1e-12 {
+                incident.insert(arc.start_node());
+            }
+            if arc.end.distance_to(junction) < 1e-12 {
+                incident.insert(arc.end_node());
+            }
+        }
+        assert_eq!(
+            incident.len(),
+            1,
+            "shared ridge should meet a single junction"
+        );
+    }
+}
+
+#[test]
 fn long_arm_does_not_erase_a_short_ridge() {
     let width = f64::from_bits(2_f64.to_bits() + 16);
     let points = [

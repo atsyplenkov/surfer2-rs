@@ -533,6 +533,20 @@ pub(crate) fn split_offsets(
 ) -> (Point2, Point2, Point2) {
     let pos = v.position_at(time);
     let relative = |other: &WavefrontVertex, p: Point2| {
+        // A simultaneous split can create the endpoint of this spoke.
+        // Check its recorded birth and the relative trajectories before
+        // treating a rounding gap as a second split.
+        if kt.bounded_unit_speed()
+            && !other.is_initial
+            && other.time_start.to_bits() == time.to_bits()
+        {
+            let tolerance = crate::geometry::unit_speed_roundoff(time);
+            let delta = v.relative_position(other, time);
+            if pos.distance_to(other.pos_start) <= tolerance && delta.x.hypot(delta.y) <= tolerance
+            {
+                return Point2::new(0.0, 0.0);
+            }
+        }
         if v.is_initial && other.is_initial && kt.bounded_unit_speed() {
             let delta = v.relative_position(other, time);
             let err = v.relative_error(other, time);

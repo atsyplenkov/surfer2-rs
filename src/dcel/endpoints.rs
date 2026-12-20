@@ -174,7 +174,7 @@ impl EndpointUf {
                     // A genuine ridge can have identical rounded event times.
                     let roundoff = crate::geometry::unit_speed_roundoff(time);
                     if kt.bounded_unit_speed()
-                        && (time - v.time_start).abs() <= roundoff
+                        && (point == v.pos_start || (time - v.time_start).abs() <= roundoff)
                         && point.distance_to(v.pos_start) <= super::MIN_SEGMENT_LENGTH.max(roundoff)
                     {
                         uf.union(EndKey::start(id), EndKey::stop(id));
@@ -200,6 +200,24 @@ impl EndpointUf {
             for pair in ends.windows(2) {
                 if pair[0].1 == pair[1].1 {
                     uf.union(pair[0].0, pair[1].0);
+                }
+            }
+        }
+        // A nonzero raw trace can round to zero when both junctions use
+        // their first incident trajectory as representative. The finite
+        // view omits it, so contract just that trace before allocating IDs.
+        if kt.bounded_unit_speed() {
+            let mut points = sewing_map(n_vert);
+            for arc in &kt.arcs {
+                let Some(end) = arc.end else { continue };
+                if arc.from_input_edge || arc.start == end {
+                    continue;
+                }
+                let (a, b) = arc_keys(arc);
+                let p = *points.entry(uf.find(a)).or_insert(arc.start);
+                let q = *points.entry(uf.find(b)).or_insert(end);
+                if p == q {
+                    uf.union(a, b);
                 }
             }
         }

@@ -371,12 +371,12 @@ impl Propagator {
 
     // A fast successor can lose low bits evaluating p0 + t*v, even for
     // a correctly rounded event time. Check the slowest trajectory against
-    // all three moving supports before using it as a common incidence.
+    // the moving supports before using it as a common incidence.
     fn triangle_meeting(&self, tid: TriangleId, time: f64) -> Option<VertexId> {
         let tr = &self.kt.triangles[tid];
-        let [Some(a), Some(b), Some(c)] = tr.wavefronts else {
+        if tr.wavefronts.iter().flatten().count() < 2 {
             return None;
-        };
+        }
         let verts = tr.vertices.map(Option::unwrap);
         let speed = |id: VertexId| self.kt.vertices[id].speed_bound();
         let slow = *verts
@@ -384,7 +384,7 @@ impl Propagator {
             .min_by(|&&i, &&j| speed(i).total_cmp(&speed(j)))?;
         let point = self.kt.vertices[slow].position_at(time);
         let mut support_roundoff = 0.0_f64;
-        for id in [a, b, c] {
+        for &id in tr.wavefronts.iter().flatten() {
             let edge = &self.kt.edges[id];
             let line = edge.supporting_line;
             let distance = line.orientation_point(point) / line.direction.x.hypot(line.direction.y);
@@ -528,7 +528,10 @@ impl Propagator {
                 t.neighbors[edge_idx],
             )
         };
-        self.stop_collapse_pair(va, vb, spec.time)?;
+        // The two sides of a spoke have separate successors. Linking the
+        // stops here would preempt the links made by those successors.
+        self.kt.stop_vertex(va, spec.time)?;
+        self.kt.stop_vertex(vb, spec.time)?;
 
         let Some(nid) = nb else {
             // No neighbor on the spoke: same collapse-side sequence (move is a
@@ -689,7 +692,9 @@ impl Propagator {
             )
         };
 
-        self.stop_collapse_pair(va, vb, time)?;
+        if collapsing_eid.is_some() {
+            self.stop_collapse_pair(va, vb, time)?;
+        }
         let pos = self.kt.vertices[va]
             .pos_stop
             .unwrap_or_else(|| self.kt.vertices[va].position_at(time));
@@ -716,7 +721,7 @@ impl Propagator {
             },
         };
         let ang = match sl_pair {
-            Some((a, b)) => vertex_angle_from_lines(a, b),
+            Some((a, b)) => self.successor_angle(a, b),
             _ => crate::wavefront::vertex::AngleType::Acute,
         };
         let inf = match sl_pair {
@@ -834,6 +839,15 @@ impl Propagator {
         );
         let distance_a = da.x.hypot(da.y);
         let distance_b = db.x.hypot(db.y);
+        // An edge that vanished during refinement cannot be split again.
+        if self.kt.bounded_unit_speed()
+            && ab.x == 0.
+            && ab.y == 0.
+            && distance_a > 0.
+            && distance_b > 0.
+        {
+            return self.handle_constraint_collapse(tid, spec);
+        }
 
         if distance_a == 0.0 {
             let refined = CollapseSpec::with_edge(
@@ -992,6 +1006,18 @@ impl Propagator {
         Ok(())
     }
 
+    fn successor_angle(
+        &self,
+        a: SupportingLine,
+        b: SupportingLine,
+    ) -> crate::wavefront::vertex::AngleType {
+        if self.kt.bounded_unit_speed() && a.parallel_within_roundoff(b) {
+            crate::wavefront::vertex::AngleType::Straight
+        } else {
+            vertex_angle_from_lines(a, b)
+        }
+    }
+
     fn make_split_successor(
         &mut self,
         pos: Point2,
@@ -1007,7 +1033,7 @@ impl Propagator {
         if let (Some(ea), Some(eb)) = (a, b) {
             let sla = self.kt.edges[ea].supporting_line;
             let slb = self.kt.edges[eb].supporting_line;
-            ang = vertex_angle_from_lines(sla, slb);
+            ang = self.successor_angle(sla, slb);
             inf = infinite_speed_type(sla.normal, slb.normal, sla.weight, slb.weight, ang);
             if inf == InfiniteSpeedType::None {
                 let (p0, v) = wavefront_vertex_motion(sla, slb, pos, time, self.kt.domain());

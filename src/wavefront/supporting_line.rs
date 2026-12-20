@@ -33,6 +33,24 @@ pub(crate) struct SupportingLine {
 }
 
 impl SupportingLine {
+    // Short, translated input segments lose precision when subtracting
+    // endpoints. Bound cancellation in the two products of the cross
+    // separately so an explicitly nonzero rise against a level edge survives.
+    pub(crate) fn parallel_within_roundoff(self, other: Self) -> bool {
+        let u = self.direction;
+        let v = other.direction;
+        let xy = u.x * v.y;
+        let yx = u.y * v.x;
+        let uncertainty =
+            |line: Self, d: Point2| (line.point.x * d.y).abs() + (line.point.y * d.x).abs();
+        let cross = xy - yx;
+        cross == 0.
+            || (xy * yx > 0.
+                && cross.abs()
+                    <= f64::EPSILON
+                        * (uncertainty(self, v) + uncertainty(other, u) + xy.abs() + yx.abs()))
+    }
+
     /// Constructs a moving line from an anchor and a nonzero direction.
     pub(crate) fn from_point_dir(point: Point2, direction: Point2, weight: f64) -> Option<Self> {
         let len = direction.x.hypot(direction.y);
@@ -98,8 +116,19 @@ pub(crate) fn wavefront_vertex_motion(
     time: f64,
     domain: Domain,
 ) -> (Point2, Point2) {
-    if let Some((p0, vel)) = intersection_velocity(a, b, domain) {
-        return (p0, vel);
+    #[expect(
+        clippy::float_cmp,
+        reason = "Only unit-speed successors use the parallel limit"
+    )]
+    let parallel = domain == Domain::Bounded
+        && time > 0.
+        && a.weight == 1.
+        && b.weight == 1.
+        && a.parallel_within_roundoff(b);
+    if !parallel {
+        if let Some(motion) = intersection_velocity(a, b, domain) {
+            return motion;
+        }
     }
     // orientation(a.dir, perp_cw(b.dir)) < 0 ⇔ a·b > 0 ⇔ same direction
     let dot = a.direction.x * b.direction.x + a.direction.y * b.direction.y;

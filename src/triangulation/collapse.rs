@@ -146,9 +146,46 @@ fn collapse_bounded_constrained_2(
             ));
         }
     }
+    let tip = t
+        .wavefronts
+        .iter()
+        .position(Option::is_none)
+        .expect("two constraints leave one free side");
+    let a = &kt.vertices[t.vertex(ccw(tip))];
+    let b = &kt.vertices[t.vertex(cw(tip))];
+    let first_time = specs.iter().map(|s| s.time).fold(f64::INFINITY, f64::min);
+    if first_time.is_finite()
+        && kt.bounded_unit_speed()
+        && parallel_flanks_meet(kt, a, b, first_time)
+    {
+        return CollapseSpec::new(t.component, CollapseType::TriangleCollapse, first_time);
+    }
     match specs.len() {
         0 => {
-            if signed_area_at(kt, t, time_now) < 0.0 && !both_constraints_growing(kt, t, time_now) {
+            let inverted = signed_area_at(kt, t, time_now) < 0.;
+            if kt.bounded_unit_speed() && inverted {
+                for s in 0..3 {
+                    if t.wavefronts[s].is_none() {
+                        continue;
+                    }
+                    let a = &kt.vertices[t.vertex(ccw(s))];
+                    let b = &kt.vertices[t.vertex(cw(s))];
+                    if reflex_contact_at_birth(a, b, time_now) {
+                        return CollapseSpec::with_edge(
+                            t.component,
+                            CollapseType::ConstraintCollapse,
+                            time_now,
+                            event_side(s),
+                        );
+                    }
+                    if a.velocity == b.velocity
+                        && a.position_at(time_now) != b.position_at(time_now)
+                    {
+                        return CollapseSpec::never(t.component);
+                    }
+                }
+            }
+            if inverted && !both_constraints_growing(kt, t, time_now) {
                 CollapseSpec::new(t.component, CollapseType::TriangleCollapse, time_now)
             } else {
                 CollapseSpec::never(t.component)
@@ -160,15 +197,13 @@ fn collapse_bounded_constrained_2(
                 // A fast tip can reach its two flanks less than one time
                 // ulp apart. If they miss each other, it reaches the
                 // nearer flank first; the other constraint survives.
-                let tip = t
-                    .wavefronts
-                    .iter()
-                    .position(Option::is_none)
-                    .expect("two constraints leave one free side");
-                let a = &kt.vertices[t.vertex(ccw(tip))];
-                let b = &kt.vertices[t.vertex(cw(tip))];
-                if a.is_initial && b.is_initial && kt.bounded_unit_speed() {
-                    let v = kt.vertices[t.vertex(tip)].velocity;
+                let corner = &kt.vertices[t.vertex(tip)];
+                // A fast split child can cross a real gap within one ulp
+                // even when a flank was itself created by an earlier event.
+                if ((a.is_initial && b.is_initial) || corner.speed_bound() > 1e4)
+                    && kt.bounded_unit_speed()
+                {
+                    let v = corner.velocity;
                     let time = specs[0].time;
                     let delta = a.relative_position(b, time);
                     let err = a.relative_error(b, time);
@@ -196,6 +231,42 @@ fn collapse_bounded_constrained_2(
             }
         }
     }
+}
+
+// A fast reflex successor can invert a sliver at birth. Compare its
+// recorded start with the other end within one time step of roundoff.
+fn reflex_contact_at_birth(a: &WavefrontVertex, b: &WavefrontVertex, time: f64) -> bool {
+    let (child, other) = if a.time_start > b.time_start {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    child.time_start.to_bits() == time.to_bits()
+        && child.is_reflex_or_straight()
+        && other.is_reflex_or_straight()
+        && child.pos_start.distance_to(other.position_at(time))
+            <= f64::EPSILON * time * child.speed_bound()
+}
+
+// At a tip with collinear outer supports, a single edge collapse
+// would leave a spurious corner between the two reflex flanks.
+fn parallel_flanks_meet(
+    kt: &KineticTriangulation,
+    a: &WavefrontVertex,
+    b: &WavefrontVertex,
+    time: f64,
+) -> bool {
+    let (Some(outgoing), Some(incoming)) = (a.incident_edges[1], b.incident_edges[0]) else {
+        return false;
+    };
+    let left = kt.edges[outgoing].supporting_line;
+    let right = kt.edges[incoming].supporting_line;
+    let p = a.position_at(time);
+    a.is_reflex_or_straight()
+        && b.is_reflex_or_straight()
+        && p.distance_to(b.position_at(time)) <= 2. * f64::EPSILON * (p.x.abs() + p.y.abs() + time)
+        && left.parallel_within_roundoff(right)
+        && left.normal.x * right.normal.x + left.normal.y * right.normal.y > 0.
 }
 
 // A two-constraint triangle transfers its surviving edge across its
@@ -255,7 +326,7 @@ fn edge_origins(kt: &KineticTriangulation, e: &WavefrontEdge) -> (Point2, Point2
     if !(a.is_initial && b.is_initial) && kt.bounded_unit_speed() {
         let line = e.supporting_line;
         let origin = |v: &WavefrontVertex, side: usize| {
-            if v.is_initial {
+            if v.is_initial || v.angle == crate::wavefront::vertex::AngleType::Straight {
                 return Some(Point2::new(
                     v.pos_zero.x - line.point.x,
                     v.pos_zero.y - line.point.y,
@@ -275,14 +346,44 @@ fn edge_origins(kt: &KineticTriangulation, e: &WavefrontEdge) -> (Point2, Point2
 fn edge_collapse(kt: &KineticTriangulation, edge: &WavefrontEdge, now: f64) -> EdgeCollapseSpec {
     let [a, b] = edge.endpoints.map(|id| &kt.vertices[id]);
     let (p, q) = edge_origins(kt, edge);
-    compute_edge_collapse_f64(
+    let result = compute_edge_collapse_f64(
         p,
         a.velocity,
         q,
         b.velocity,
         edge.supporting_line.direction,
         now,
-    )
+    );
+    if result.type_ == crate::event::EdgeCollapseType::Past
+        && kt.bounded_unit_speed()
+        && (a.time_start.to_bits() == now.to_bits() || b.time_start.to_bits() == now.to_bits())
+        && now > 0.
+    {
+        let direction = edge.supporting_line.direction;
+        let closing = (a.velocity.x - b.velocity.x) * direction.x
+            + (a.velocity.y - b.velocity.y) * direction.y;
+        let pa = a.position_at(now);
+        let pb = b.position_at(now);
+        // Nearly parallel supports amplify error in the intersection
+        // at time zero. Measure that drift against the known birth point.
+        let error = |v: &WavefrontVertex| {
+            if v.angle == crate::wavefront::vertex::AngleType::Acute && !v.is_initial {
+                v.position_at(v.time_start).distance_to(v.pos_start)
+            } else {
+                0.
+            }
+        };
+        if closing > 0.
+            && pa.distance_to(pb)
+                <= 4. * f64::EPSILON * (pa.x.abs() + pa.y.abs() + now) + error(a) + error(b)
+        {
+            return EdgeCollapseSpec {
+                type_: crate::event::EdgeCollapseType::Future,
+                time: now,
+            };
+        }
+    }
+    result
 }
 
 fn collapse_bounded_constrained_1(
@@ -407,10 +508,13 @@ fn bounded_support_event(
     let line = constraint.supporting_line;
     let approach =
         line.weight - v.velocity.x * line.normal_unit.x - v.velocity.y * line.normal_unit.y;
+    if approach <= 0. && kt.bounded_unit_speed() && edge.type_ == EdgeCollapseType::Past {
+        return Some(CollapseSpec::never(triangle.component));
+    }
     if approach > 0.0 && kt.bounded_unit_speed() && edge.type_ != EdgeCollapseType::Always {
         let hit = time_vertex_on_supporting_line(v, line);
         if let Some(time) = hit.filter(|triangle| {
-            *triangle > time_now
+            (*triangle > time_now || (*triangle >= time_now && v.is_reflex_or_straight()))
                 && triangle.is_finite()
                 && (edge.type_ != EdgeCollapseType::Future || *triangle < edge.time)
         }) {
@@ -549,6 +653,12 @@ pub(crate) fn split_offsets(
         }
         if v.is_initial && other.is_initial && kt.bounded_unit_speed() {
             let delta = v.relative_position(other, time);
+            if v.is_reflex_or_straight()
+                && other.is_reflex_or_straight()
+                && delta.x.hypot(delta.y) <= crate::geometry::unit_speed_roundoff(time)
+            {
+                return Point2::new(0., 0.);
+            }
             let err = v.relative_error(other, time);
             if delta.x.abs() <= err.x && delta.y.abs() <= err.y {
                 return Point2::new(0.0, 0.0);
@@ -665,9 +775,53 @@ fn generic_collapse_fast(
     } else {
         RootFormula::Direct
     };
-    let Some(collapse_time) = det.generic_collapse_time(time_now, formula) else {
+    let mut origin = 0.;
+    let mut local = det;
+    // An axis-aligned moving spoke factors the determinant. Use the
+    // height root directly if it crosses from positive to negative area.
+    if formula == RootFormula::Stable {
+        for i in 0..3 {
+            let j = ccw(i);
+            let k = cw(i);
+            for d in 0..2 {
+                #[expect(
+                    clippy::float_cmp,
+                    reason = "Factoring requires an exactly shared coordinate and velocity"
+                )]
+                if ps[i][d] == ps[j][d] && vs[i][d] == vs[j][d] && vs[k][d] != vs[i][d] {
+                    let hit = (ps[i][d] - ps[k][d]) / (vs[k][d] - vs[i][d]);
+                    if hit >= time_now && 2. * det.c[2] * hit + det.c[1] < 0. {
+                        return Ok(classify_at_time(kt, t, hit));
+                    }
+                }
+            }
+        }
+    }
+    if formula == RootFormula::Stable && det.c[2] != 0. {
+        let [constant, linear, quadratic] = det.c;
+        // When the discriminant loses five decimal digits, recompute
+        // the area near the double root using relative trajectories.
+        if (linear * linear - 4. * quadratic * constant).abs() < 1e-5 * linear * linear {
+            origin = -0.5 * linear / quadratic;
+            let [base, second, third] = t
+                .vertices
+                .map(|id| &kt.vertices[id.expect("vertices checked above")]);
+            let left = second.relative_position(base, origin);
+            let right = third.relative_position(base, origin);
+            local = determinant_poly_f64(
+                [0., 0.],
+                vs[0],
+                [left.x, left.y],
+                vs[1],
+                [right.x, right.y],
+                vs[2],
+            );
+        }
+    }
+    let Some(dt) = local.generic_collapse_time(time_now - origin, formula) else {
         return Ok(CollapseSpec::never(t.component));
     };
+    let collapse_time = origin + dt;
 
     // Classify at collapse time
     Ok(classify_at_time(kt, t, collapse_time))

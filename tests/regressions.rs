@@ -31,6 +31,23 @@ fn offset_stays_closed_at_collinear_vertex() {
 }
 
 #[test]
+fn collinear_vertices_do_not_cycle_at_time_zero() {
+    let xy = [
+        [40., 107.5],
+        [39.25, 103.375],
+        [38.5, 99.25],
+        [37., 91.],
+        [31., 58.],
+        [19., 42.],
+        [42., 56.],
+        [58., 144.],
+        [43., 124.],
+    ];
+    let polygon = Polygon::from_flat(&xy, &[0]).unwrap();
+    interior_straight_skeleton(&polygon).unwrap();
+}
+
+#[test]
 fn malformed_arrays_report_the_offending_count_or_offset() {
     assert_eq!(
         Pslg::from_flat(&SQUARE, &[[0, 1]], Some(&[])).unwrap_err(),

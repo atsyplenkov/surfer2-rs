@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offset contours stay closed when two crossings round to the same point just before an edge collapses.
 - Exterior rays use the traced vertex's velocity on both halfedges.
 - Triangulation rejects edges that would overwrite one another after coincident vertices merge.
+- Initial triangulation skips flips that would create a flat triangle, preventing propagation from cycling at time zero on polygons with collinear vertices.
 
 ### Performance
 

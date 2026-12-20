@@ -274,6 +274,8 @@ pub(crate) fn process_check_refinement_queue(
 }
 
 pub(crate) fn refine_triangulation_initial(kt: &mut KineticTriangulation) {
+    use crate::triangulation::kinetic::{ccw, cw};
+
     // Keep the pre-queue multi-pass at t=0: C++ one-pass+guard drops
     // weighted/srpg_octo0000035-random-2 131→130. Per-event drain uses
     // refine_triangulation (reflex-or-straight guard).
@@ -315,6 +317,18 @@ pub(crate) fn refine_triangulation_initial(kt: &mut KineticTriangulation) {
                 .get(nid)
                 .map_or(true, |n| n.is_unbounded || !n.live())
             {
+                continue;
+            }
+            // A diagonal through a straight corner creates a flat triangle
+            // whose zero-time flip can immediately recreate the old diagonal.
+            let Some(other) = kt.neighbor_side(nid, tid) else {
+                continue;
+            };
+            let a = kt.vertices[t.vertex(ri)].pos_zero;
+            let b = kt.vertices[kt.triangles[nid].vertex(other)].pos_zero;
+            if [cw(ri), ccw(ri)].into_iter().any(|side| {
+                crate::geometry::orient2d(a, b, kt.vertices[t.vertex(side)].pos_zero) == 0.
+            }) {
                 continue;
             }
             if raw_flip(kt, tid, ri, nid).is_err() {

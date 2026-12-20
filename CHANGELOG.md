@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exterior rays use the traced vertex's velocity on both halfedges.
 - Triangulation rejects edges that would overwrite one another after coincident vertices merge.
 - Initial triangulation skips flips that would create a flat triangle, preventing propagation from cycling at time zero on polygons with collinear vertices.
+- Fixed a spurious time-zero edge collapse that sent a skeleton arc outside a concave corner when endpoint velocities differed only by roundoff ([#11](https://github.com/atsyplenkov/surfer2-rs/issues/11)).
 
 ### Performance
 

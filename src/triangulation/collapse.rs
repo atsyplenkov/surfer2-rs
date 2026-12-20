@@ -275,7 +275,14 @@ fn edge_origins(kt: &KineticTriangulation, e: &WavefrontEdge) -> (Point2, Point2
 fn edge_collapse(kt: &KineticTriangulation, edge: &WavefrontEdge, now: f64) -> EdgeCollapseSpec {
     let [a, b] = edge.endpoints.map(|id| &kt.vertices[id]);
     let (p, q) = edge_origins(kt, edge);
-    compute_edge_collapse_f64(p, a.velocity, q, b.velocity, now)
+    compute_edge_collapse_f64(
+        p,
+        a.velocity,
+        q,
+        b.velocity,
+        edge.supporting_line.direction,
+        now,
+    )
 }
 
 fn collapse_bounded_constrained_1(

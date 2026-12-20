@@ -75,6 +75,7 @@ pub(crate) fn compute_edge_collapse_f64(
     v0: Point2,
     p1: Point2,
     v1: Point2,
+    direction: Point2,
     now: f64,
 ) -> EdgeCollapseSpec {
     const EPS: f64 = 0.0;
@@ -107,8 +108,9 @@ pub(crate) fn compute_edge_collapse_f64(
     }
 
     // LEFT_TURN: endpoints approach along the edge.
-    // Project on the dominant component of relative motion.
-    let (edge_delta, wfvs_delta) = if (v0.x - v1.x).abs() >= (v0.y - v1.y).abs() {
+    // Relative motion is along the support. Nearly equal velocities can
+    // differ only by roundoff across it, giving a false zero-time hit.
+    let (edge_delta, wfvs_delta) = if direction.x.abs() >= direction.y.abs() {
         (p1.x - p0.x, v0.x - v1.x)
     } else {
         (p1.y - p0.y, v0.y - v1.y)

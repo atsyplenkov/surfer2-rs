@@ -8,6 +8,33 @@ use surfer2::{
 const SQUARE: [[f64; 2]; 4] = [[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
 
 #[test]
+fn skeleton_stays_inside_the_concave_corner() {
+    let xy = [
+        [500_000., 6_000_000.],
+        [500_004., 6_000_000.],
+        [500_004., 6_000_002.],
+        [500_005.546_511_627_9, 6_000_002.],
+        [499_996.267_441_860_46, 5_999_974.],
+    ];
+    let polygon = Polygon::from_flat(&xy, &[0]).unwrap();
+    let sk = interior_straight_skeleton(&polygon).unwrap();
+    assert_eq!(sk.segment_count(), 7);
+    for s in sk.finite_segments() {
+        // Each arc in this skeleton lies entirely below or right of the corner.
+        assert!(
+            s.start.y.max(s.end.y) <= xy[1][1] || s.start.x.min(s.end.x) >= xy[1][0],
+            "arc crosses the concave corner: {s:?}"
+        );
+        for [a, b] in [[xy[2], xy[3]], [xy[3], xy[4]], [xy[4], xy[0]]] {
+            for p in [s.start, s.end] {
+                let cross = (b[0] - a[0]) * (p.y - a[1]) - (b[1] - a[1]) * (p.x - a[0]);
+                assert!(cross <= 0., "arc outside clockwise boundary: {s:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn offset_stays_closed_at_collinear_vertex() {
     let xy = [
         [500_000., 6_000_000.],

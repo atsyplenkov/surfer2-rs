@@ -571,11 +571,23 @@ impl Propagator {
             && (opp_pos.x - posa.x).abs() <= 1e-12
             && (opp_pos.y - posa.y).abs() <= 1e-12;
 
-        if opp_meets {
+        // With only two constraints left, no neighbor can schedule the
+        // instantaneous traversal of the final ridge by an opposing vertex.
+        let triangle = &self.kt.triangles[tid];
+        let terminal = self.kt.vertices[v_opp].infinite_speed == InfiniteSpeedType::Opposing
+            && !self.kt.vertices[v_opp].is_stopped()
+            && triangle.neighbors.iter().all(Option::is_none)
+            && triangle.wavefronts[cw(edge_idx)].is_some()
+            && triangle.wavefronts[ccw(edge_idx)].is_some();
+        if opp_meets || terminal {
             if let Some(tr) = self.kt.triangles.get_mut(tid) {
                 tr.set_dying();
             }
-            self.kt.stop_vertex(v_opp, time)?;
+            if terminal {
+                self.kt.stop_vertex_at(v_opp, time, posa)?;
+            } else {
+                self.kt.stop_vertex(v_opp, time)?;
+            }
             for i in 1..=2 {
                 let edge = (edge_idx + i) % 3;
                 let nb = self.kt.triangles[tid].neighbors[edge];

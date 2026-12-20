@@ -383,6 +383,7 @@ impl Propagator {
             .iter()
             .min_by(|&&i, &&j| speed(i).total_cmp(&speed(j)))?;
         let point = self.kt.vertices[slow].position_at(time);
+        let mut support_roundoff = 0.0_f64;
         for id in [a, b, c] {
             let edge = &self.kt.edges[id];
             let line = edge.supporting_line;
@@ -390,16 +391,24 @@ impl Propagator {
             let offset = time * line.weight;
             let scale =
                 point.x.abs() + point.y.abs() + line.point.x.abs() + line.point.y.abs() + offset;
-            if (distance - offset).abs() > 16.0 * f64::EPSILON * scale {
+            let tolerance = 16.0 * f64::EPSILON * scale;
+            if (distance - offset).abs() > tolerance {
                 return None;
             }
+            support_roundoff = support_roundoff.max(tolerance);
         }
         for id in verts {
             let vertex = &self.kt.vertices[id];
             let scale = vertex.pos_zero.x.abs() + vertex.pos_zero.y.abs() + time * speed(id);
+            // For unit-speed fronts a support residual is a time error.
+            // A sharp corner travels much farther than its fronts in that time.
+            let mut tolerance = 16.0 * f64::EPSILON * scale;
+            if self.kt.bounded_unit_speed() {
+                tolerance += support_roundoff * vertex.velocity.x.hypot(vertex.velocity.y);
+            }
             if vertex.is_stopped()
                 || vertex.infinite_speed != InfiniteSpeedType::None
-                || vertex.position_at(time).distance_to(point) > 16.0 * f64::EPSILON * scale
+                || vertex.position_at(time).distance_to(point) > tolerance
             {
                 return None;
             }

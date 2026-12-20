@@ -1,10 +1,10 @@
-//! Simultaneous wavefront collisions in orthogonal polygons.
+//! Simultaneous wavefront collisions.
 
 use std::collections::HashSet;
 use surfer2::{interior_straight_skeleton, Polygon, Skeleton};
 
 fn check(points: &[[f64; 2]], rings: &[usize], expected: usize) -> Skeleton {
-    let polygon = Polygon::from_flat(points, rings).expect("valid orthogonal polygon");
+    let polygon = Polygon::from_flat(points, rings).expect("valid polygon");
     let sk = interior_straight_skeleton(&polygon).expect("wavefront should collapse");
     assert_eq!(sk.segment_count(), expected, "wrong finite segment count");
     let mut reached = HashSet::new();
@@ -34,6 +34,28 @@ fn check(points: &[[f64; 2]], rings: &[usize], expected: usize) -> Skeleton {
         "expected one cycle per hole"
     );
     sk
+}
+
+#[test]
+#[expect(
+    clippy::unreadable_literal,
+    reason = "Full precision of the reduced polygon"
+)]
+fn narrow_spikes_share_the_triangle_collapse_node() {
+    let points = [
+        [-83.91992782284564, -0.3880871437648331],
+        [73.48377298083246, -44.186289619942514],
+        [63.21559959487865, -37.990864511434694],
+        [67.32946309667372, -40.42876674692038],
+        [74.44626853404614, -44.53121938581369],
+        [62.68972387364383, -37.46531131958913],
+        [70.76363357408442, -42.26172085061699],
+        [74.00062523615699, -43.88819615940722],
+        [63.02289490715713, -37.34384260101911],
+        [72.11877013781414, -42.705805995705866],
+        [88.10924604814673, -0.02287222408152135],
+    ];
+    check(&points, &[0, points.len()], 2 * points.len() - 3);
 }
 
 #[test]

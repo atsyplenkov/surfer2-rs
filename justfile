@@ -14,6 +14,9 @@ lint:
 test:
   cargo test --release --locked -- --test-threads=2
 
+test-tear *args='--runs 200':
+  npx -y @anomaly/tear@0.3.1 test --host 'cargo run --quiet --locked --manifest-path tests/tear/Cargo.toml' {{args}}
+
 # Run the magadan Criterion benchmarks (see README for per-target filters)
 bench:
   cargo bench --bench magadan

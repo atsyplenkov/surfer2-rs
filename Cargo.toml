@@ -90,6 +90,10 @@ thiserror = "2.0"
 rustc-hash = "2"
 
 [dev-dependencies]
+csv = "1"
+lzma-rs = "0.3"
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 quick-xml = "0.41"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"

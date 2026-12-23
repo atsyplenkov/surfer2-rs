@@ -1,10 +1,15 @@
 # Salzburg scaling inputs
 
-Run `just salzburg` from the repository root with Python 3.8+ and curl.
-The recipe fetches the selected members of four Zenodo archives using HTTP
-range requests (about 8 MB total). It verifies the GraphML and generated
-JSON against the manifest. Reruns skip verified files and stop on a checksum
-mismatch. Move a modified JSON file aside to download it again.
+Run the local integration test from the repository root:
+
+```sh
+cargo test --release --test salzburg -- --ignored
+```
+
+Ordinary `cargo test` and CI skip this test. It downloads missing polygons
+from Zenodo (about 8 MB for all 50), verifies the GraphML and generated JSON
+checksums, and checks each skeleton's topology. Subsequent runs verify the
+cached JSON offline. Move a modified file aside to download it again.
 
 Use [manifest.csv](manifest.csv) to select fixtures. Each JSON file contains
 one planar polygon in the `FeatureCollection` format read by
@@ -54,7 +59,9 @@ retain this license. See the [database](https://sbgdb.cs.sbg.ac.at/) and
 [accompanying paper](https://doi.org/10.1016/j.dib.2020.105984).
 
 For each `source_member`, replace `/` in its directory path with `--` and
-append `.zip` for the Zenodo archive name. `graphml_sha256` covers the
+append `.zip` for the Zenodo archive name. The inclusive `xz_start` and
+`xz_end` byte offsets select the stored XZ payload within that ZIP, excluding
+the local header. `graphml_sha256` covers the
 decompressed GraphML bytes. `json_sha256` covers the local file.
 
 We parsed the coordinates as binary64, omitted edge weights and reconstructed

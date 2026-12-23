@@ -129,6 +129,59 @@ fn finish_completes_pending_events() {
 }
 
 #[test]
+fn offset_keeps_a_collapsing_arm_only_at_its_event_time() {
+    let xy = [
+        [0., 0.],
+        [0.25, 0.],
+        [0.25, 0.5],
+        [1., 0.5],
+        [1., 1.25],
+        [0., 1.25],
+    ];
+    let polygon = Polygon::from_flat(&xy, &[0]).unwrap();
+    let sk = interior_straight_skeleton(&polygon).unwrap();
+    let t = 0.125_f64;
+    for bits in [t.to_bits() - 1, t.to_bits() + 1] {
+        let contours = sk.offset(f64::from_bits(bits)).unwrap();
+        assert_eq!(contours.len(), 1);
+        assert!(contours[0].closed, "unexpected open arm: {contours:?}");
+    }
+    let contours = sk.offset(t).unwrap();
+    assert_eq!(contours.len(), 2, "{contours:?}");
+    let arm = contours
+        .iter()
+        .find(|line| !line.closed)
+        .expect("collapsed arm");
+    assert_eq!(arm.points.len(), 2);
+    for y in [0.125, 0.625] {
+        assert!(arm.points.contains(&Point2::new(0.125, y)), "{arm:?}");
+    }
+    assert!(
+        contours.iter().any(|c| c.closed && c.points.len() == 5),
+        "{contours:?}"
+    );
+}
+
+#[test]
+fn offset_does_not_bridge_two_continuing_faces() {
+    let xy = [
+        [0., 0.],
+        [5., 0.],
+        [5., 3.],
+        [10., 3.],
+        [10., 8.],
+        [3., 8.],
+        [3., 4.],
+        [0., 4.],
+    ];
+    let polygon = Polygon::from_flat(&xy, &[0]).unwrap();
+    let sk = interior_straight_skeleton(&polygon).unwrap();
+    let contours = sk.offset(1.).unwrap();
+    assert_eq!(contours.len(), 2, "{contours:?}");
+    assert!(contours.iter().all(|c| c.closed), "{contours:?}");
+}
+
+#[test]
 fn offset_after_split_has_two_disjoint_rectangles() {
     let xy = [
         [0., 0.],
@@ -144,12 +197,23 @@ fn offset_after_split_has_two_disjoint_rectangles() {
     let sk = interior_straight_skeleton(&polygon).unwrap();
     assert_eq!(sk.offset(0.5).unwrap().len(), 1);
     let at_split = sk.offset(1.).unwrap();
-    assert_eq!(at_split.len(), 2);
+    assert_eq!(at_split.iter().filter(|c| c.closed).count(), 2);
+    assert_eq!(at_split.len(), 3, "{at_split:?}");
+    let bridge = at_split
+        .iter()
+        .find(|c| !c.closed)
+        .expect("collapsed bridge");
+    assert_eq!(bridge.points.len(), 2);
+    for x in [4., 10.] {
+        assert!(bridge.points.contains(&Point2::new(x, 1.)), "{bridge:?}");
+    }
+    let arms = sk.offset(2.5).unwrap();
+    assert_eq!(arms.len(), 2);
     assert!(
-        at_split.iter().all(|c| c.closed),
-        "open split: {at_split:?}"
+        arms.iter().all(|c| !c.closed && c.points.len() == 2),
+        "{arms:?}"
     );
-    assert!(sk.offset(2.5).unwrap().is_empty(), "collapsed arms remain");
+    assert!(sk.offset(2.51).unwrap().is_empty(), "collapsed arms remain");
     let contours = sk.offset(1.5).unwrap();
     assert_eq!(contours.len(), 2);
     for x in [1.5, 10.5] {

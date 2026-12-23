@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `offset()` now includes each ridge collapsing at the requested time as a separate open two-point polyline. Use `closed` to select polygon rings.
 - `interior_straight_skeleton()` now preserves the final ridge around a hole when opposing wavefronts collapse simultaneously. A square with a centered square hole now returns all 12 finite segments ([#12](https://github.com/atsyplenkov/surfer2-rs/issues/12)).
 - Fixed repeated flips, disconnected junctions and incomplete faces in rotated polygons with right angles.
 - Fixed a spurious split that could leave a hole cycle open when a corner reached an endpoint created at the same instant.

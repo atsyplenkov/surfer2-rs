@@ -29,7 +29,8 @@ struct OffsetChain {
 }
 
 /// Compute offset polylines at roof height / wavefront time `time`.
-/// At an event, returns the front immediately after the topology change.
+/// At an event, returns the post-event contours plus a separate open
+/// two-point polyline for each ridge where a face ends at exactly `time`.
 ///
 /// # Errors
 /// Returns an error for negative or nonfinite time, an unclosed face cycle,
@@ -46,14 +47,35 @@ pub fn offset(skeleton: &Skeleton, time: f64) -> Result<Vec<OffsetPolyline>, Ske
     }
 
     let mut pieces: Vec<OffsetChain> = Vec::new();
+    let mut ridges = Vec::new();
     for (fi, face) in skeleton.faces().iter().enumerate() {
         let Some(start_he) = face.halfedge else {
             continue;
         };
-        collect_face_chains(skeleton, fi, crate::index(start_he.0), time, &mut pieces)?;
+        collect_face_chains(
+            skeleton,
+            fi,
+            crate::index(start_he.0),
+            time,
+            &mut pieces,
+            &mut ridges,
+        )?;
     }
 
-    Ok(join_by_twins(skeleton, pieces, time))
+    let mut contours = join_by_twins(skeleton, pieces, time);
+    contours.extend(ridges);
+    Ok(contours)
+}
+
+// A level ridge ends a face when both neighboring arcs descend from it.
+// If both faces continue, the ridge would bridge two separate contours.
+fn ends_face(sk: &Skeleton, id: usize, time: f64) -> bool {
+    let he = &sk.halfedges[id];
+    let prev = &sk.halfedges[crate::index(he.prev.0)];
+    let next = &sk.halfedges[crate::index(he.next.0)];
+    let after = &sk.halfedges[crate::index(next.twin.0)];
+    sk.nodes[crate::index(prev.origin.0)].time < time
+        && sk.nodes[crate::index(after.origin.0)].time < time
 }
 
 fn collect_face_chains(
@@ -62,6 +84,7 @@ fn collect_face_chains(
     start_he: usize,
     time: f64,
     pieces: &mut Vec<OffsetChain>,
+    ridges: &mut Vec<OffsetPolyline>,
 ) -> Result<(), SkeletonError> {
     let n = skeleton.halfedges.len();
     let mut hits = Vec::new();
@@ -75,9 +98,7 @@ fn collect_face_chains(
                 detail: format!("face {fi} cycle did not close"),
             });
         }
-        if let Some(p) =
-            intersect_arc_at_time(&skeleton.halfedges[he_id].geometry, skeleton, he_id, time)
-        {
+        if let Some(p) = intersect_arc_at_time(skeleton, he_id, time, ridges) {
             hits.push((he_id, p));
         }
         let next = crate::index(skeleton.halfedges[he_id].next.0);
@@ -219,21 +240,36 @@ fn join_by_twins(
 }
 
 fn intersect_arc_at_time(
-    geom: &ArcGeometry,
     skeleton: &Skeleton,
     he_id: usize,
     time: f64,
+    ridges: &mut Vec<OffsetPolyline>,
 ) -> Option<Point2> {
     let he = &skeleton.halfedges[he_id];
+    let twin = crate::index(he.twin.0);
     let origin = &skeleton.nodes[crate::index(he.origin.0)];
-    let dest_node =
-        &skeleton.nodes[crate::index(skeleton.halfedges[crate::index(he.twin.0)].origin.0)];
+    let dest_node = &skeleton.nodes[crate::index(skeleton.halfedges[twin].origin.0)];
 
-    match geom {
+    match &he.geometry {
         ArcGeometry::Segment(seg) => {
             let t0 = origin.time;
             let t1 = dest_node.time;
             if !t0.is_finite() || !t1.is_finite() {
+                return None;
+            }
+            if t0.to_bits() == time.to_bits() && t1.to_bits() == time.to_bits() {
+                // Emit a shared terminal ridge once, outside the crossing pairs.
+                if seg.start != seg.end
+                    && ends_face(skeleton, he_id, time)
+                    && (he_id < twin || !ends_face(skeleton, twin, time))
+                {
+                    ridges.push(OffsetPolyline {
+                        points: vec![seg.start, seg.end],
+                        closed: false,
+                        face: crate::index(he.face.0),
+                        time,
+                    });
+                }
                 return None;
             }
             let (t_lo, t_hi, p_lo, p_hi) = if t0 <= t1 {

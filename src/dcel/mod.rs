@@ -237,7 +237,8 @@ impl Skeleton {
             .sum()
     }
 
-    /// Offset contours at wavefront time `t`, after any events at that time.
+    /// Offset contours at `time`, including open two-point ridges at their
+    /// exact collapse time. Filter on `closed` for polygon rings only.
     ///
     /// # Errors
     /// Returns an error for invalid time, an unclosed face cycle or unpaired crossings.

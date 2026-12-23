@@ -1,5 +1,7 @@
 //! Deterministic wavefront and triangulation stress cases.
 
+#![cfg(test)]
+
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 use surfer2::geometry::{orient2d, segments_properly_intersect};
@@ -257,10 +259,6 @@ fn annulus(n: u32, gap: f64) {
     }
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "Record parameters even for engine panics"
-)]
 fn cases(n: u32, gap: f64) {
     for delta in [0., 1. / 65536.] {
         eprintln!("comb n={n} gap={gap} delta={delta}");
@@ -389,10 +387,6 @@ fn flip_heavy_stars() {
     }
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "Record star size and measured flip events"
-)]
 fn flips(n: u32) {
     eprintln!("star n={n}");
     let mut star = regular(n * 2, 1.);

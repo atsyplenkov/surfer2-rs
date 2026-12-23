@@ -55,6 +55,16 @@ for c in &contours {
 
 Work in progress toward source-level behavioral compatibility with the upstream kinetic triangulation / wavefront propagation engine. The two lake fixtures match frozen C++ oracles (counts, topology), and the wider exact-conformance gates live in [`tests/gis.rs`](tests/gis.rs). Frozen-oracle provenance and known parity gaps are documented in [`fixtures/gis/README.txt`](fixtures/gis/README.txt).
 
+## Adversarial polygon tests
+
+The ordinary test suite runs small deterministic cases from [`tests/adversarial.rs`](tests/adversarial.rs). To run the larger size and clearance sweep and print the parameters for each case:
+
+```sh
+cargo test --release --locked --test adversarial stress -- --ignored --nocapture
+```
+
+The tests check input validity, corner coverage, connectivity, one cycle per hole, containment and crossings. Combs, tapered corridors and concentric regular polygons also have analytical branch positions and collapse times. The star cases count `VertexMovesOverSpoke` events during a second propagation pass. Stars with 32, 64 and 256 spikes produced 15, 34 and 94 such events respectively on Linux. The tests enforce a lower bound so they keep exercising flips even if triangulation choices change.
+
 ## Performance
 
 ### Magadan lake polygons

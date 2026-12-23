@@ -1,0 +1,343 @@
+//! Deterministic wavefront and triangulation stress cases.
+
+use std::collections::{HashMap, HashSet};
+use std::f64::consts::TAU;
+use surfer2::geometry::{orient2d, segments_properly_intersect};
+use surfer2::{
+    interior_straight_skeleton, CollapseType, Point2 as P, Polygon, Propagator, Skeleton,
+};
+
+type Ring = Vec<P>;
+
+fn rectangle(x: f64, y: f64, w: f64, h: f64) -> Ring {
+    vec![
+        P::new(x, y),
+        P::new(x + w, y),
+        P::new(x + w, y + h),
+        P::new(x, y + h),
+    ]
+}
+
+fn comb(n: u32, width: f64, delta: f64) -> Ring {
+    let right = (2. + delta) * f64::from(n - 1) + width;
+    let mut ring = vec![P::new(0., 0.), P::new(right, 0.)];
+    for i in (0..n).rev() {
+        let x = 2. * f64::from(i);
+        let w = width + delta * f64::from(i);
+        if i + 1 < n {
+            ring.extend([P::new(x + 2., 2.), P::new(x + w, 2.)]);
+        }
+        ring.extend([P::new(x + w, 5.), P::new(x, 5.)]);
+    }
+    ring
+}
+
+// Offset both sides of a square spiral. A half turn supplies the other arm.
+fn spiral(turns: u32, width: f64) -> Ring {
+    let arm = |d: f64| {
+        let mut points = Vec::new();
+        let (mut x, mut y) = (2., 0.);
+        for i in 0..turns {
+            let (dx, dy) = match i % 4 {
+                0 => (0., 1.),
+                1 => (-1., 0.),
+                2 => (0., -1.),
+                _ => (1., 0.),
+            };
+            points.push(P::new(x + d * (dx - dy), y + d * (dx + dy)));
+            let length = 4. * f64::from(i + 1);
+            x += dx * length;
+            y += dy * length;
+            if i + 1 == turns {
+                points.push(P::new(x - d * dy, y + d * dx));
+            }
+        }
+        points
+    };
+    let mut ring = arm(-width / 2.);
+    ring.extend(arm(width / 2.).into_iter().rev());
+    for i in 0..ring.len() {
+        ring.push(P::new(-ring[i].x, -ring[i].y));
+    }
+    ring
+}
+
+fn nested(n: u32, gap: f64) -> (Ring, Vec<Ring>) {
+    let size = 4. + 2. * f64::from(n) * (1. + gap);
+    let holes = (0..n)
+        .map(|i| {
+            let a = gap + f64::from(i) * (1. + gap);
+            let b = size - a;
+            vec![
+                P::new(a, a),
+                P::new(b, a),
+                P::new(b, b),
+                P::new(b - 1., b),
+                P::new(b - 1., a + 1.),
+                P::new(a + 1., a + 1.),
+                P::new(a + 1., b),
+                P::new(a, b),
+            ]
+        })
+        .collect();
+    (rectangle(0., 0., size, size), holes)
+}
+
+fn holes(n: u32, gap: f64) -> (Ring, Vec<Ring>) {
+    let row = (0..n)
+        .map(|i| rectangle(2. + f64::from(i) * (2. + gap), 2., 2., 3.))
+        .collect();
+    (
+        rectangle(0., 0., 4. + f64::from(n) * (2. + gap) - gap, 7.),
+        row,
+    )
+}
+
+fn regular(n: u32, radius: f64) -> Ring {
+    (0..n)
+        .map(|i| {
+            // Rotate a single quadrant so the axis vertices are exact.
+            let quadrant = n / 4;
+            let angle = TAU * f64::from(i % quadrant) / f64::from(n);
+            let (x, y) = (radius * angle.cos(), radius * angle.sin());
+            match i / quadrant {
+                0 => P::new(x, y),
+                1 => P::new(-y, x),
+                2 => P::new(-x, -y),
+                _ => P::new(y, -x),
+            }
+        })
+        .collect()
+}
+
+fn inside(p: P, ring: &[P]) -> bool {
+    let mut odd = false;
+    let mut a = ring[ring.len() - 1];
+    for &b in ring {
+        if (a.y > p.y) != (b.y > p.y) && (orient2d(a, b, p) > 0.) == (b.y > a.y) {
+            odd = !odd;
+        }
+        a = b;
+    }
+    odd
+}
+
+fn on_open_segment(p: P, a: P, b: P) -> bool {
+    p != a
+        && p != b
+        && (a.x.min(b.x)..=a.x.max(b.x)).contains(&p.x)
+        && (a.y.min(b.y)..=a.y.max(b.y)).contains(&p.y)
+        && orient2d(a, b, p) == 0.
+}
+
+fn check(shell: Ring, holes: Vec<Ring>) -> (Polygon, Skeleton) {
+    let polygon = Polygon::new(shell, holes).expect("valid generator output");
+    let vertices = polygon.vertices();
+    let rings: Vec<_> = polygon
+        .ring_offsets()
+        .windows(2)
+        .map(|r| &vertices[r[0]..r[1]])
+        .collect();
+    for (i, ring) in rings.iter().enumerate().skip(1) {
+        for (j, other) in rings.iter().enumerate() {
+            if i != j {
+                assert_eq!(inside(ring[0], other), j == 0, "ring {i} in {j}");
+            }
+        }
+    }
+    let boundary: Vec<_> = polygon
+        .edges()
+        .iter()
+        .map(|e| e.vertices.map(|i| vertices[i]))
+        .collect();
+    for (i, &p) in vertices.iter().enumerate() {
+        assert!(!vertices[..i].contains(&p), "duplicate corner {p:?}");
+        for &[a, b] in &boundary {
+            assert!(!on_open_segment(p, a, b), "contact at {p:?}");
+        }
+    }
+
+    let sk = interior_straight_skeleton(&polygon).expect("interior skeleton");
+    let mut graph = HashMap::<_, Vec<_>>::new();
+    let mut corners = Vec::new();
+    let mut lines = boundary;
+    for s in sk.finite_segments() {
+        let (p, q) = (s.start, s.end);
+        assert_ne!(p, q, "empty ridge {s:?}");
+        let mid = P::new((p.x + q.x) / 2., (p.y + q.y) / 2.);
+        assert!(
+            inside(mid, rings[0]) && !rings[1..].iter().any(|r| inside(mid, r)),
+            "outside {s:?}"
+        );
+        for &[a, b] in &lines {
+            assert!(
+                !segments_properly_intersect(p, q, a, b)
+                    && !on_open_segment(p, a, b)
+                    && !on_open_segment(q, a, b)
+                    && !on_open_segment(a, p, q)
+                    && !on_open_segment(b, p, q)
+                    && [p, q] != [a, b]
+                    && [p, q] != [b, a],
+                "intersection {p:?}-{q:?} with {a:?}-{b:?}"
+            );
+        }
+        lines.push([p, q]);
+        graph.entry(s.start_node()).or_default().push(s.end_node());
+        graph.entry(s.end_node()).or_default().push(s.start_node());
+        if s.start_time == 0. {
+            corners.push(p);
+        }
+    }
+    assert_eq!(corners.len(), vertices.len(), "corner count");
+    for p in vertices {
+        assert!(corners.contains(p), "missing corner {p:?}");
+    }
+    let mut stack = vec![*graph.keys().next().expect("nonempty")];
+    let mut seen = HashSet::new();
+    while let Some(node) = stack.pop() {
+        if seen.insert(node) {
+            stack.extend(&graph[&node]);
+        }
+    }
+    assert_eq!(seen.len(), sk.node_count(), "disconnected skeleton");
+    assert_eq!(
+        sk.segment_count() + 1,
+        sk.node_count() + polygon.hole_count(),
+        "cycle rank"
+    );
+    (polygon, sk)
+}
+
+fn branch(sk: &Skeleton, corner: P, stop: P, time: f64) -> f64 {
+    let s = sk
+        .finite_segments()
+        .find(|s| s.start == corner)
+        .expect("corner trajectory");
+    assert!(
+        s.end.distance_to(stop) < 1e-10 && (s.end_time - time).abs() < 1e-10,
+        "expected {stop:?} at {time}, got {s:?}"
+    );
+    s.end_time
+}
+
+fn corridor(n: u32, gap: f64, delta: f64) {
+    let length = 100. * f64::from(n);
+    let mut ring = rectangle(0., 0., length, gap);
+    ring[2].y += delta;
+    let (polygon, sk) = check(ring, vec![]);
+    // At y=t the offset top is y=gap+m*x-t*sqrt(1+m²).
+    // Substitute the two offset end walls x=t and x=length-t.
+    let m = delta / length;
+    let scale = 1. + m.hypot(1.);
+    let left = gap / (scale - m);
+    let right = (gap + delta) / (scale + m);
+    let corners = polygon.vertices();
+    let a = branch(&sk, corners[0], P::new(left, left), left);
+    branch(&sk, corners[3], P::new(left, left), left);
+    let b = branch(&sk, corners[1], P::new(length - right, right), right);
+    branch(&sk, corners[2], P::new(length - right, right), right);
+    assert_eq!(sk.segment_count(), 5, "four branches and one ridge");
+    assert_eq!(
+        a.total_cmp(&b),
+        left.total_cmp(&right),
+        "end collapse order"
+    );
+}
+
+fn annulus(n: u32, gap: f64) {
+    let (polygon, sk) = check(regular(n, 8.), vec![regular(n, 8. - gap)]);
+    // The fronts meet halfway between corresponding apothems.
+    let time = gap * (TAU / (2. * f64::from(n))).cos() / 2.;
+    for (corner, stop) in polygon
+        .vertices()
+        .iter()
+        .zip(regular(n, 8. - gap / 2.).into_iter().cycle())
+    {
+        branch(&sk, *corner, stop, time);
+    }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "Record parameters even for engine panics"
+)]
+fn cases(n: u32, gap: f64) {
+    for delta in [0., 1. / 65536.] {
+        eprintln!("comb n={n} gap={gap} delta={delta}");
+        let (_, sk) = check(comb(n, gap, delta), vec![]);
+        // Each tooth closes at half its width, before the base collapses.
+        for i in 0..n {
+            let x = 2. * f64::from(i);
+            let time = (gap + delta * f64::from(i)) / 2.;
+            let stop = P::new(x + time, 5. - time);
+            branch(&sk, P::new(x, 5.), stop, time);
+            branch(&sk, P::new(x + 2. * time, 5.), stop, time);
+        }
+        eprintln!("corridor n={n} gap={gap} delta={delta}");
+        corridor(n, gap, delta);
+    }
+    eprintln!("spiral n={n} gap={gap}");
+    check(spiral(n, gap), vec![]);
+    eprintln!("nested n={n} gap={gap}");
+    let (outer, inner) = nested(n, gap);
+    check(outer, inner);
+    eprintln!("holes n={n} gap={gap}");
+    let (outer, inner) = holes(n, gap);
+    check(outer, inner);
+    eprintln!("regular n={n} gap={gap}");
+    annulus(n, gap);
+}
+
+#[test]
+fn small_adversarial_polygons() {
+    for n in [4, 8] {
+        for gap in [0.5, 1. / 1024.] {
+            cases(n, gap);
+        }
+    }
+}
+
+#[test]
+#[ignore = "larger size and clearance sweep"]
+fn stress() {
+    flips(256);
+    for n in [16, 32, 64] {
+        for gap in [0.5, 1. / 1024.] {
+            cases(n, gap);
+        }
+    }
+}
+
+#[test]
+fn flip_heavy_stars() {
+    for n in [32, 64] {
+        flips(n);
+    }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "Record star size and measured flip events"
+)]
+fn flips(n: u32) {
+    eprintln!("star n={n}");
+    let mut star = regular(n * 2, 1.);
+    for (i, p) in (0..).zip(&mut star) {
+        let r = if i % 2 == 0 {
+            10.
+        } else {
+            1. + f64::from(i * 53 % 29) / 5.
+        };
+        p.x *= r;
+        p.y *= r;
+    }
+    let (polygon, _) = check(star, vec![]);
+    let mut prop = Propagator::from_polygon(&polygon).expect("star triangulation");
+    let mut count = 0;
+    while let Some((_, kind)) = prop.next_event().expect("next event") {
+        prop.step().expect("process event");
+        count += u32::from(kind == CollapseType::VertexMovesOverSpoke);
+    }
+    eprintln!("flips {count}");
+    assert!(count >= n / 3, "only {count} flip events for {n} spikes");
+}

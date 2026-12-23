@@ -1423,6 +1423,38 @@ impl Propagator {
         Ok(())
     }
 
+    // Re-evaluating a newborn from time zero can put its stop behind its
+    // birth. Use the independent input corner for that junction. A fast
+    // child can travel a real distance in one time ulp, so land on the
+    // birth itself only when the corner confirms it within roundoff.
+    fn opposing_meeting(&self, verts: [VertexId; 3], time: f64) -> Option<(usize, Point2)> {
+        if !self.kt.bounded_unit_speed() {
+            return None;
+        }
+        let vertices = verts.map(|v| &self.kt.vertices[v]);
+        let child = vertices.iter().find(|v| {
+            v.infinite_speed == InfiniteSpeedType::None
+                && !v.is_initial
+                && v.time_start.to_bits() == time.to_bits()
+        })?;
+        let start = child.pos_start;
+        let velocity = child.velocity;
+        let along = |p: Point2| (p.x - start.x) * velocity.x + (p.y - start.y) * velocity.y;
+        if !(along(child.position_at(time)) < 0.) {
+            return None;
+        }
+        let i = vertices
+            .iter()
+            .position(|v| v.is_initial && v.infinite_speed == InfiniteSpeedType::None)?;
+        let corner = vertices[i].position_at(time);
+        let tolerance = JUNCTION_EPS_UNIT.max(crate::geometry::unit_speed_roundoff(time));
+        if corner.distance_to(start) <= tolerance {
+            Some((i, start))
+        } else {
+            (along(corner) > 0.).then_some((i, corner))
+        }
+    }
+
     fn handle_inf_opposing(
         &mut self,
         tid: TriangleId,
@@ -1438,9 +1470,14 @@ impl Propagator {
             .count();
 
         if n_const == 3 {
+            let mut verts = [0, 1, 2].map(|i| self.kt.triangles[tid].vertex(i));
             let mut p = None;
-            for i in 0..3 {
-                let v = self.kt.triangles[tid].vertex(i);
+            if let Some((i, point)) = self.opposing_meeting(verts, time) {
+                // Emit the representative first without rewriting either finite trace.
+                verts.swap(0, i);
+                p = Some(point);
+            }
+            for v in verts {
                 if self.kt.vertices[v].infinite_speed == InfiniteSpeedType::None {
                     self.kt.stop_vertex(v, time)?;
                     if p.is_none() {
@@ -1449,8 +1486,7 @@ impl Propagator {
                 }
             }
             if let Some(pos) = p {
-                for i in 0..3 {
-                    let v = self.kt.triangles[tid].vertex(i);
+                for v in verts {
                     if self.kt.vertices[v].infinite_speed != InfiniteSpeedType::None {
                         self.kt.stop_vertex_at(v, time, pos)?;
                     }

@@ -289,6 +289,80 @@ fn cases(n: u32, gap: f64) {
 }
 
 #[test]
+fn rounded_squares() {
+    let rounded = |r: f64| -> Ring {
+        (0..4)
+            .map(|i| {
+                let angle = TAU * f64::from(i) / 4.;
+                P::new(r * angle.cos(), r * angle.sin())
+            })
+            .collect()
+    };
+    let mut hole = regular(4, 7.5);
+    // The residual from 7.5 * sin(PI) alone reproduces the crossing.
+    hole[2].y = 9.184_850_993_605_15e-16;
+    for (mut shell, hole) in [(regular(4, 8.), hole), (rounded(8.), rounded(7.5))] {
+        for _ in 0..4 {
+            let (_, sk) = check(shell.clone(), vec![hole.clone()]);
+            assert_eq!(sk.segment_count(), 12, "eight corners and four ridges");
+            let left = sk
+                .finite_segments()
+                .find(|s| s.start == hole[2])
+                .expect("left hole corner")
+                .end_node();
+            assert!(
+                sk.stored_segments().iter().any(|s| {
+                    s.start_node() == left && s.end_node() == left && s.start != s.end
+                }),
+                "the split child's raw trace should survive at the shared junction"
+            );
+            shell.rotate_left(1);
+        }
+    }
+}
+
+#[test]
+fn fast_split_child_keeps_its_ridge_at_one_rounded_time() {
+    // Offset the sloping edges by two units, then shift the hole's peak.
+    // The fast child travels from the split to the outer peak's vertical
+    // trajectory. Mirroring the shift changes which trace is emitted first.
+    let slope: f64 = 1. / 256.;
+    let gap = 2. * (1. + slope * slope).sqrt();
+    for (y, shift) in [(0., 256.), (-2., -1024.), (-2., 1024.)] {
+        let dx = shift * f64::EPSILON;
+        let mut shell = rectangle(-8., y - 16., 16., 16. - 8. * slope);
+        let peak = P::new(0., y);
+        shell.insert(3, peak);
+        let mut hole = rectangle(-6., y - 14., 12., 12.);
+        hole[2].y = y - gap - 6. * slope;
+        hole[3].y = hole[2].y;
+        let tip = P::new(dx, y - gap + f64::EPSILON);
+        hole.insert(3, tip);
+        let (_, sk) = check(shell, vec![hole]);
+        let stop = |point| {
+            sk.finite_segments()
+                .find(|s| s.start == point)
+                .expect("peak trajectory")
+                .end_node()
+        };
+        let (a, b) = (stop(tip), stop(peak));
+        let ridge = sk
+            .finite_segments()
+            .find(|s| s.start_node() == a && s.end_node() == b)
+            .expect("ridge between the two peak trajectories");
+        assert_eq!(
+            ridge.start_time.to_bits(),
+            ridge.end_time.to_bits(),
+            "expected equal rounded times for {ridge:?}"
+        );
+        assert!(
+            ridge.start.x * dx > 0. && ridge.end.x.abs() < 1e-15,
+            "expected ridge from the shifted peak to x=0, got {ridge:?}"
+        );
+    }
+}
+
+#[test]
 fn small_adversarial_polygons() {
     for n in [4, 8] {
         for gap in [0.5, 1. / 1024.] {

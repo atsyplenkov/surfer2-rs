@@ -65,6 +65,8 @@ cargo test --release --locked --test adversarial stress -- --ignored --nocapture
 
 The tests check input validity, corner coverage, connectivity, one cycle per hole, containment and crossings. Combs, tapered corridors and concentric regular polygons also have analytical branch positions and collapse times. The star cases count `VertexMovesOverSpoke` events during a second propagation pass. Stars with 32, 64 and 256 spikes produced 15, 34 and 94 such events respectively on Linux. The tests enforce a lower bound so they keep exercising flips even if triangulation choices change.
 
+`rounded_squares` checks the former crossing near `(-7.75, 0)` for two concentric squares of radii 8 and 7.5. It tests both the original trigonometric coordinates and a case with only the left hole vertex perturbed. Each exterior starting vertex must give 12 noncrossing finite segments. A separate regression checks that fast corners retain short ridges even when the engine records the same time at both endpoints.
+
 ## Performance
 
 ### Magadan lake polygons

@@ -3,7 +3,7 @@
 Run the local integration test from the repository root:
 
 ```sh
-cargo test --release --test salzburg -- --ignored
+cargo test --release --locked --test salzburg -- --ignored --exact salzburg
 ```
 
 Ordinary `cargo test` and CI skip this test. It downloads missing polygons
@@ -48,6 +48,90 @@ means construction returned a skeleton with unreachable nodes.
 Keep failures in the denominator when reporting success rates. Recheck
 these statuses when the implementation changes. Exclude failed outputs
 from successful runtime and memory summaries.
+
+## Exact-kernel comparison
+
+```sh
+cargo test --release --locked --test salzburg cpp_exact -- --ignored
+```
+
+This uses the same checksum-verified inputs and the frozen [OBJ files](exact/).
+It needs no C++ installation. It reports the first disagreement for each
+skeleton and offset. This strict audit exits with a failure if any input
+lacks a reference or differs from it. The older `status_b86c18e`
+column describes a different run and is never used to skip cases.
+
+The test matches finite Rust node IDs to OBJ vertex indices by a bijection,
+then compares the undirected segment multisets, including multiplicity.
+Each interior OBJ edge appears on two faces; take the increasing index
+direction once and discard time-zero boundary edges. Compare OBJ heights
+to wavefront times using the same node pairing. The tolerance for Euclidean
+position and unit-speed time is the largest of 1e-12, 64 input-coordinate
+ULPs and 1e-10 times the bounding-box diagonal. Total length uses the
+larger of that tolerance and 1e-10 times the reference length.
+
+For each available reference, also compare offset contours and terminal ridges as
+undirected segment graphs at 0.03125 and
+0.125 source units. These exactly representable distances avoid rounding
+the requested time. Ordinary CI runs
+a small square test that displaces a junction and changes its time in
+separate trials while keeping the graph unchanged.
+
+The comparison matched 43 of 45 available skeletons and all 90 offset
+graphs. At 0.125, `srpg_iso0019715` includes a collapsed arm of length
+0.811 as an open segment alongside the surviving contours. All five Koch refinements
+(192, 768, 3,072, 12,288 and 49,152 vertices) timed out after 240 seconds
+each without writing OBJ data. They remain in the denominator. The test
+will use their references if supplied later.
+
+Two orthogonal polygons passed the original topology checks but differ
+in segment count. `srpg_iso0019715` has 39,427 Rust segments vs 39,428
+in C++; `srpg_iso0030273` has 60,538 vs 60,541. The respective C++ files
+contain one and three edges shorter than 1e-13 source units. This is a
+clue for investigating the differences. The comparison keeps these edges
+and requires equal counts before pairing nodes and comparing event times.
+
+### Regenerate the references
+
+Run from the Rust checkout with a fresh build directory. The reference
+uses CGAL 6.2.1, Boost 1.92 and `Exact_predicates_exact_constructions_kernel_with_sqrt`.
+The [patch](exact.patch) omits the GUI, adapts intersection access to CGAL 6,
+and converts the shortest round-trip coordinates from the Rust loader to
+binary64 before promoting them to exact numbers. This preserves the actual
+Rust input, including the JSON parser's rounding. The kernel computes with
+exact numbers; the exporter writes `CGAL::to_double` values at 17 significant
+digits. It appends `make_offset` segments as OBJ comments on request.
+
+```sh
+set -eu
+data="$PWD/benches/data/salzburg"
+work="$PWD/target/salzburg"
+cargo test --release --locked --test salzburg export_graphml -- --ignored
+git clone https://github.com/cgalab/surfer2.git "$work/upstream"
+git -C "$work/upstream" checkout c42f9a7f969cd661d060481cd3b8bac2bdfb8dfa
+git -C "$work/upstream" submodule update --init --recursive
+git -C "$work/upstream" apply "$data/exact.patch"
+cmake -S "$work/upstream" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+  -DNT_USE_DOUBLE=OFF -DTEST_SUITE=OFF -DCGAL_USE_FILE=/dev/null
+cmake --build "$work/build" --target surfer -j4
+mkdir -p "$work/exact"
+tail -n +2 "$data/manifest.csv" | while IFS=, read -r file family vertices rest; do
+  base=${file%.json}
+  if SALZBURG_OFFSETS=1 timeout 240 "$work/build/cc/surfer" --component=0 \
+    "$work/$base.graphml" "$work/$base.obj" 2>"$work/$base.log"; then
+    test -s "$work/$base.obj"
+  else
+    echo "$base: C++ exit status $? (see $work/$base.log)" >&2
+    continue
+  fi
+  xz -T1 -6 -c "$work/$base.obj" > "$work/exact/$base.obj.xz"
+done
+```
+
+Component 0 is left of the first directed edge of the counterclockwise
+shell. The manifest's `json_sha256` identifies the input to the GraphML
+export. Review regenerated files in `target/salzburg/exact` before replacing
+any frozen data. The references derive from the same CC BY 4.0 inputs below.
 
 ## Source and transformations
 

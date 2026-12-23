@@ -1,5 +1,7 @@
-//! Local Salzburg validation: `cargo test --release --test salzburg -- --ignored`.
+//! Local Salzburg validation commands: `benches/data/salzburg/README.md`.
 
+#[path = "salzburg/exact.rs"]
+mod exact;
 mod support;
 
 use std::collections::{HashMap, HashSet};
@@ -17,6 +19,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Deserialize)]
 struct Fixture {
     file: String,
+    family: String,
     vertices: usize,
     holes: usize,
     reflex: usize,
@@ -27,9 +30,7 @@ struct Fixture {
     xz_end: u64,
 }
 
-#[test]
-#[ignore = "local only: downloads missing Salzburg polygons from Zenodo"]
-fn salzburg() {
+fn inputs() -> impl Iterator<Item = (Fixture, Result<Polygon>)> {
     let root = Path::new("benches/data/salzburg");
     let fixtures: Vec<Fixture> = csv::Reader::from_path(root.join("manifest.csv"))
         .expect("open Salzburg manifest")
@@ -41,10 +42,17 @@ fn salzburg() {
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
         .new_agent();
-    for fixture in fixtures {
-        let polygon = fixture
-            .load(root, &agent)
-            .unwrap_or_else(|e| panic!("{}: {e}", fixture.file));
+    fixtures.into_iter().map(move |fixture| {
+        let polygon = fixture.load(root, &agent);
+        (fixture, polygon)
+    })
+}
+
+#[test]
+#[ignore = "local only: downloads missing Salzburg polygons from Zenodo"]
+fn salzburg() {
+    for (fixture, polygon) in inputs() {
+        let polygon = polygon.unwrap_or_else(|e| panic!("{}: {e}", fixture.file));
         assert_eq!(
             polygon.vertices().len(),
             fixture.vertices,
@@ -61,6 +69,41 @@ fn salzburg() {
             .unwrap_or_else(|e| panic!("{}: {e}", fixture.file));
         check_topology(&skeleton, &fixture);
     }
+}
+
+#[test]
+#[ignore = "export unit-weight GraphML for regenerating exact references"]
+fn export_graphml() -> Result<()> {
+    let dir = Path::new("target/salzburg");
+    fs::create_dir_all(dir)?;
+    for (fixture, polygon) in inputs() {
+        let polygon = polygon?;
+        let path = dir.join(fixture.file).with_extension("graphml");
+        let mut out = std::io::BufWriter::new(File::create(path)?);
+        writeln!(
+            out,
+            r#"<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+<key attr.name="vertex-coordinate-x" attr.type="string" for="node" id="x"/>
+<key attr.name="vertex-coordinate-y" attr.type="string" for="node" id="y"/>
+<graph edgedefault="undirected">"#
+        )?;
+        for (i, p) in polygon.vertices().iter().enumerate() {
+            writeln!(
+                out,
+                r#"<node id="{i}"><data key="x">{}</data><data key="y">{}</data></node>"#,
+                p.x, p.y
+            )?;
+        }
+        for ring in polygon.ring_offsets().windows(2) {
+            for i in ring[0]..ring[1] {
+                let j = if i + 1 == ring[1] { ring[0] } else { i + 1 };
+                writeln!(out, r#"<edge source="{i}" target="{j}"/>"#)?;
+            }
+        }
+        writeln!(out, "</graph></graphml>")?;
+        out.flush()?;
+    }
+    Ok(())
 }
 
 fn check_topology(sk: &Skeleton, fixture: &Fixture) {

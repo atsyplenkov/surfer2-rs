@@ -6,6 +6,8 @@ use surfer2::{Point2, SkeletonSegment};
 
 #[derive(Debug, Clone)]
 pub(crate) struct MatchReport {
+    /// Node indices in B for each node of A on a successful match.
+    pub mapping: Vec<usize>,
     pub ok: bool,
     pub detail: String,
     pub segment_count_a: usize,
@@ -132,12 +134,13 @@ pub(crate) fn match_indexed_graphs(
                 report.detail = detail;
                 return report;
             }
+            report.mapping = map;
             report.detail = "ok".into();
             report
         }
         Err(detail) => {
             report.ok = false;
-            report.detail = detail.into();
+            report.detail = detail;
             report
         }
     }
@@ -176,6 +179,7 @@ fn blank_report(
     node_count_b: usize,
 ) -> MatchReport {
     MatchReport {
+        mapping: Vec::new(),
         ok: true,
         detail: String::new(),
         segment_count_a,
@@ -220,8 +224,9 @@ fn apply_edge_delta(
     only_b += b.len() - j;
     report.edges_only_a = only_a;
     report.edges_only_b = only_b;
+    let first = a.iter().zip(b).find(|(left, right)| left != right);
     Some(format!(
-        "{tag} edge multiset differs (only_a={only_a} only_b={only_b})"
+        "{tag} edge multiset differs (only_a={only_a} only_b={only_b}); first differing pair: {first:?}"
     ))
 }
 
@@ -262,12 +267,12 @@ fn correspond_for_edges(
     edges_a: &[(usize, usize)],
     edges_b: &[(usize, usize)],
     tol: f64,
-) -> Result<Vec<usize>, &'static str> {
+) -> Result<Vec<usize>, String> {
     if a.len() != b.len() {
-        return Err("node correspondence failed");
+        return Err("node correspondence failed".into());
     }
     let n = a.len();
-    let adj = candidate_adj(a, b, tol).ok_or("node correspondence failed")?;
+    let adj = candidate_adj(a, b, tol)?;
     let mut map = vec![None; n];
     let mut used = vec![false; n];
     lock_forced_pairs(&adj, &mut map, &mut used);
@@ -281,16 +286,16 @@ fn correspond_for_edges(
             if !search_preserving(&mut map, &mut used, &comp, 0, &adj, edges_a, edges_b)
                 && assign_geometric_component(&mut map, &mut used, &comp, &adj).is_none()
             {
-                return Err("node correspondence failed");
+                return Err("node correspondence failed".into());
             }
         } else if assign_geometric_component(&mut map, &mut used, &comp, &adj).is_none() {
-            return Err("node correspondence failed");
+            return Err("node correspondence failed".into());
         } else if !partial_edges_agree(&map, edges_a, edges_b) {
             // Too large to search jointly; do not emit a fake edge delta.
-            return Err("ambiguous node correspondence");
+            return Err("ambiguous node correspondence".into());
         }
     }
-    finish_map(map)
+    finish_map(map).map_err(String::from)
 }
 
 fn finish_map(map: Vec<Option<usize>>) -> Result<Vec<usize>, &'static str> {
@@ -299,7 +304,7 @@ fn finish_map(map: Vec<Option<usize>>) -> Result<Vec<usize>, &'static str> {
         .ok_or("node correspondence failed")
 }
 
-fn candidate_adj(a: &[Point2], b: &[Point2], tol: f64) -> Option<Vec<Vec<usize>>> {
+fn candidate_adj(a: &[Point2], b: &[Point2], tol: f64) -> Result<Vec<Vec<usize>>, String> {
     let grid = PointGrid::build(b, (tol * 2.0).max(1e-12));
     let mut adj = vec![Vec::new(); a.len()];
     for (i, p) in a.iter().enumerate() {
@@ -311,7 +316,9 @@ fn candidate_adj(a: &[Point2], b: &[Point2], tol: f64) -> Option<Vec<Vec<usize>>
             }
         }
         if cand.is_empty() {
-            return None;
+            return Err(format!(
+                "node correspondence failed: node {i} at {p:?} has no match within {tol:e}"
+            ));
         }
         cand.sort_by(|x, y| {
             x.0.partial_cmp(&y.0)
@@ -320,7 +327,7 @@ fn candidate_adj(a: &[Point2], b: &[Point2], tol: f64) -> Option<Vec<Vec<usize>>
         });
         adj[i] = cand.into_iter().map(|(_, j)| j).collect();
     }
-    Some(adj)
+    Ok(adj)
 }
 
 fn lock_forced_pairs(adj: &[Vec<usize>], map: &mut [Option<usize>], used: &mut [bool]) {

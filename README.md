@@ -69,6 +69,8 @@ The tests check input validity, corner coverage, connectivity, one cycle per hol
 
 ## Performance
 
+The [scaling benchmark](benches/scaling/README.md) measures four synthetic polygon families from 100 to 1,000,000 vertices. It includes raw timings, peak resident memory, flip counts and outcomes for cases that hit resource limits.
+
 ### Magadan lake polygons
 
 | Polygon | Vertices | Holes | Skeleton segments | Input validation | Skeleton | End-to-end |

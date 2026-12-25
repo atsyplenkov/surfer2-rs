@@ -160,10 +160,11 @@ fn collapse_bounded_constrained_2(
     {
         return CollapseSpec::new(t.component, CollapseType::TriangleCollapse, first_time);
     }
+    let corner = &kt.vertices[t.vertex(tip)];
     match specs.len() {
         0 => {
             let inverted = signed_area_at(kt, t, time_now) < 0.;
-            if kt.bounded_unit_speed() && inverted {
+            if kt.bounded_unit_speed() {
                 for s in 0..3 {
                     if t.wavefronts[s].is_none() {
                         continue;
@@ -178,63 +179,174 @@ fn collapse_bounded_constrained_2(
                             event_side(s),
                         );
                     }
-                    if a.velocity == b.velocity
+                    if inverted
+                        && a.velocity == b.velocity
                         && a.position_at(time_now) != b.position_at(time_now)
                     {
                         return CollapseSpec::never(t.component);
                     }
                 }
             }
-            if inverted && !both_constraints_growing(kt, t, time_now) {
-                CollapseSpec::new(t.component, CollapseType::TriangleCollapse, time_now)
-            } else {
-                CollapseSpec::never(t.component)
+            if !inverted {
+                return CollapseSpec::never(t.component);
             }
+            // Both edges can appear to grow after a fast tip has
+            // already passed a common stop within its birth time step.
+            if kt.bounded_unit_speed() && meets_at_birth(corner, a, b, time_now) {
+                return CollapseSpec::new(t.component, CollapseType::TriangleCollapse, time_now);
+            }
+            if both_constraints_growing(kt, t, time_now) {
+                return CollapseSpec::never(t.component);
+            }
+            if kt.bounded_unit_speed() {
+                if let Some(first) = first_flank_at_birth(corner, a, b, tip, time_now) {
+                    return CollapseSpec::with_edge(
+                        t.component,
+                        CollapseType::ConstraintCollapse,
+                        time_now,
+                        event_side(first),
+                    );
+                }
+            }
+            CollapseSpec::new(t.component, CollapseType::TriangleCollapse, time_now)
         }
         1 => specs[0],
         _ => {
-            if (specs[0].time - specs[1].time).abs() <= 1e-15 * (1.0 + specs[0].time.abs()) {
-                // A fast tip can reach its two flanks less than one time
-                // ulp apart. If they miss each other, it reaches the
-                // nearer flank first; the other constraint survives.
-                let corner = &kt.vertices[t.vertex(tip)];
-                // A fast split child can cross a real gap within one ulp
-                // even when a flank was itself created by an earlier event.
-                if ((a.is_initial && b.is_initial) || corner.speed_bound() > 1e4)
-                    && kt.bounded_unit_speed()
-                {
-                    let v = corner.velocity;
-                    let time = specs[0].time;
-                    let delta = a.relative_position(b, time);
-                    let err = a.relative_error(b, time);
-                    let along = delta.x * v.x + delta.y * v.y;
-                    if along.abs() > err.x * v.x.abs() + err.y * v.y.abs() {
-                        let first = if along < 0. { cw(tip) } else { ccw(tip) };
-                        return if specs[0].relevant_edge == event_side(first) {
-                            specs[0]
-                        } else {
-                            specs[1]
-                        };
-                    }
-                }
-                CollapseSpec::new(
-                    t.component,
-                    CollapseType::TriangleCollapse,
-                    specs[0].time.min(specs[1].time),
-                )
-            } else {
+            let last_time = specs[0].time.max(specs[1].time);
+            if last_time - first_time > 1e-15 * (1.0 + first_time.abs()) {
                 let first = specs[0].min(specs[1]);
                 if kt.bounded_unit_speed() && would_invert_neighbor(kt, t, first.side()) {
                     return CollapseSpec::never(t.component);
                 }
-                first
+                return first;
             }
+            if kt.bounded_unit_speed() {
+                if let Some(first) = tied_flank(corner, a, b, tip, first_time, last_time) {
+                    return CollapseSpec::with_edge(
+                        t.component,
+                        CollapseType::ConstraintCollapse,
+                        first_time,
+                        event_side(first),
+                    );
+                }
+            }
+            CollapseSpec::new(t.component, CollapseType::TriangleCollapse, first_time)
         }
     }
 }
 
-// A fast reflex successor can invert a sliver at birth. Compare its
-// recorded start with the other end within one time step of roundoff.
+fn meets_at_birth(
+    corner: &WavefrontVertex,
+    a: &WavefrontVertex,
+    b: &WavefrontVertex,
+    time: f64,
+) -> bool {
+    let roundoff = crate::geometry::unit_speed_roundoff(time);
+    let p = a.position_at(time);
+    a.is_initial
+        && b.is_initial
+        && corner.is_fast()
+        && corner.time_start.to_bits() == time.to_bits()
+        && p.distance_to(b.position_at(time)) <= roundoff
+        && p.distance_to(corner.position_at(time)) <= roundoff * corner.speed_bound()
+}
+
+// A fast tip can reach distinct flanks within one time ulp. Compare
+// them at the earlier estimate, before either can pass the other.
+fn tied_flank(
+    corner: &WavefrontVertex,
+    a: &WavefrontVertex,
+    b: &WavefrontVertex,
+    tip: usize,
+    first: f64,
+    last: f64,
+) -> Option<usize> {
+    let initial = a.is_initial && b.is_initial;
+    if !initial && !corner.is_fast() {
+        return None;
+    }
+    let v = corner.velocity;
+    let side = first_flank(a, b, tip, first, v);
+    if side.is_some() || !initial || !corner.is_fast() {
+        return side;
+    }
+    // If only the later estimate resolves the gap, its sign can be
+    // reversed. The separation perpendicular to relative motion is
+    // independent of time. Orient that axis along the tip's travel.
+    first_flank(a, b, tip, last, v)?;
+    let normal = Point2::new(b.velocity.y - a.velocity.y, a.velocity.x - b.velocity.x);
+    let dot = v.x * normal.x + v.y * normal.y;
+    if dot == 0. {
+        return None;
+    }
+    let direction = Point2::new(normal.x * dot.signum(), normal.y * dot.signum());
+    first_flank(a, b, tip, first, direction)
+}
+
+// Project the relative separation before rounding either flank to
+// world coordinates. A tie is a point collapse only within that error.
+fn first_flank(
+    a: &WavefrontVertex,
+    b: &WavefrontVertex,
+    tip: usize,
+    time: f64,
+    direction: Point2,
+) -> Option<usize> {
+    let delta = a.relative_position(b, time);
+    let err = a.relative_error(b, time);
+    let along = delta.x * direction.x + delta.y * direction.y;
+    if along.abs() > err.x * direction.x.abs() + err.y * direction.y.abs() {
+        Some(if along < 0. { cw(tip) } else { ccw(tip) })
+    } else {
+        None
+    }
+}
+
+// A fast tip can already be past both flanks when evaluated at birth.
+// The direction from its recorded start to their midpoint orders them
+// by distance, so the farther constraint survives the first collapse.
+fn first_flank_at_birth(
+    corner: &WavefrontVertex,
+    a: &WavefrontVertex,
+    b: &WavefrontVertex,
+    tip: usize,
+    time: f64,
+) -> Option<usize> {
+    if corner.is_initial
+        || !a.is_initial
+        || !b.is_initial
+        || corner.time_start.to_bits() != time.to_bits()
+    {
+        return None;
+    }
+    let start = corner.pos_start;
+    let p = a.position_at(time);
+    let q = b.position_at(time);
+    let reach = crate::geometry::unit_speed_roundoff(time) * corner.speed_bound();
+    if start.distance_to(p).max(start.distance_to(q)) > reach {
+        return None;
+    }
+    nearer_flank(a, b, tip, time, start)
+}
+
+pub(crate) fn nearer_flank(
+    a: &WavefrontVertex,
+    b: &WavefrontVertex,
+    tip: usize,
+    time: f64,
+    start: Point2,
+) -> Option<usize> {
+    let p = a.position_at(time);
+    let q = b.position_at(time);
+    let direction = Point2::new(
+        (p.x - start.x) + (q.x - start.x),
+        (p.y - start.y) + (q.y - start.y),
+    );
+    first_flank(a, b, tip, time, direction)
+}
+
+// The endpoints of a growing reflex edge may already touch at birth.
+// Compare the recorded start before extrapolation can invert the sliver.
 fn reflex_contact_at_birth(a: &WavefrontVertex, b: &WavefrontVertex, time: f64) -> bool {
     let (child, other) = if a.time_start > b.time_start {
         (a, b)
@@ -242,10 +354,12 @@ fn reflex_contact_at_birth(a: &WavefrontVertex, b: &WavefrontVertex, time: f64) 
         (b, a)
     };
     child.time_start.to_bits() == time.to_bits()
+        && !child.is_initial
         && child.is_reflex_or_straight()
         && other.is_reflex_or_straight()
         && child.pos_start.distance_to(other.position_at(time))
-            <= f64::EPSILON * time * child.speed_bound()
+            <= f64::EPSILON
+                * (time * child.speed_bound() + child.pos_start.x.abs() + child.pos_start.y.abs())
 }
 
 // At a tip with collinear outer supports, a single edge collapse

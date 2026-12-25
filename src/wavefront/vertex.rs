@@ -111,6 +111,11 @@ impl WavefrontVertex {
         self.velocity.x.abs().max(self.velocity.y.abs())
     }
 
+    /// Unit-speed supports near opposition amplify errors in the event time.
+    pub(crate) fn is_fast(&self) -> bool {
+        self.speed_bound() > 1. / super::supporting_line::LINE_SIN_DEGENERATE
+    }
+
     /// Compare moving corners before rounding their world coordinates.
     pub(crate) fn relative_position(&self, other: &Self, t: f64) -> Point2 {
         Point2::new(

@@ -170,11 +170,13 @@ impl EndpointUf {
             }
             if let (Some(time), Some(point)) = (v.time_stop, v.pos_stop) {
                 if time.is_finite() && point.is_finite() {
-                    // Only join the two ends of the same newborn trace.
-                    // A genuine ridge can have identical rounded event times.
+                    // A fast tip can traverse a whole ridge while its raw
+                    // stop rounds back near its birth. Use the linked node
+                    // coordinates below for those nonzero traces.
                     let roundoff = crate::geometry::unit_speed_roundoff(time);
                     if kt.bounded_unit_speed()
-                        && (point == v.pos_start || (time - v.time_start).abs() <= roundoff)
+                        && (point == v.pos_start
+                            || (!v.is_fast() && (time - v.time_start).abs() <= roundoff))
                         && point.distance_to(v.pos_start) <= super::MIN_SEGMENT_LENGTH.max(roundoff)
                     {
                         uf.union(EndKey::start(id), EndKey::stop(id));
@@ -203,21 +205,27 @@ impl EndpointUf {
                 }
             }
         }
-        // A nonzero raw trace can round to zero when both junctions use
-        // their first incident trajectory as representative. The finite
-        // view omits it, so contract just that trace before allocating IDs.
+        // A nonzero trace can fall below the finite length cutoff once
+        // its ends use shared junction coordinates. Contract just that
+        // trace so its incident ridges still meet in the finite view.
         if kt.bounded_unit_speed() {
             let mut points = sewing_map(n_vert);
-            for arc in &kt.arcs {
+            for (index, arc) in kt.arcs.iter().enumerate() {
                 let Some(end) = arc.end else { continue };
                 if arc.from_input_edge || arc.start == end {
                     continue;
                 }
                 let (a, b) = arc_keys(arc);
-                let p = *points.entry(uf.find(a)).or_insert(arc.start);
-                let q = *points.entry(uf.find(b)).or_insert(end);
-                if p == q {
-                    uf.union(a, b);
+                let (start_idx, p) = *points.entry(uf.find(a)).or_insert((index, arc.start));
+                let (end_idx, q) = *points.entry(uf.find(b)).or_insert((index, end));
+                if p == q || (arc.start_time > 0. && p.distance_to(q) <= super::MIN_SEGMENT_LENGTH)
+                {
+                    // Keep the first coordinate, as ensure_node will do.
+                    if start_idx <= end_idx {
+                        uf.union(b, a);
+                    } else {
+                        uf.union(a, b);
+                    }
                 }
             }
         }

@@ -319,43 +319,170 @@ fn rounded_squares() {
     }
 }
 
+fn check_one_hole(shell: Ring, hole: Ring) -> Skeleton {
+    let (_, sk) = check(shell, vec![hole]);
+    let mut times: Vec<_> = sk
+        .nodes
+        .iter()
+        .map(|n| n.time)
+        .filter(|t| t.is_finite() && *t > 0.)
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let before = surfer2::offset(&sk, times[0] / 2.).expect("offset before first event");
+    assert_eq!(before.len(), 2, "shell and hole must both survive");
+    assert!(
+        before.iter().all(|c| c.closed),
+        "open contour before first event"
+    );
+    for &time in &times {
+        surfer2::offset(&sk, time).expect("post-event offset");
+    }
+    let after =
+        surfer2::offset(&sk, 1.1 * times[times.len() - 1]).expect("offset after last event");
+    assert!(after.is_empty(), "wavefront survived the last event");
+    sk
+}
+
+#[test]
+fn perturbed_squares_keep_the_hole_cycle() {
+    let d = 32. * f64::EPSILON;
+    for (radius, i, j, dx, dy) in [
+        (7.5, 1, 0, 0., d / 2.),
+        (7.5, 3, 2, 0., -d / 2.),
+        (7.5, 0, 2, 0., -d),
+        (7.5, 1, 0, 0., -d),
+        (7.5, 1, 3, d, 0.),
+        (7.5, 2, 0, 0., -d),
+        (7.5, 2, 0, 0., d),
+        (7.5, 3, 1, -d, 0.),
+        (7.5, 0, 0, -2. * d, 0.),
+        (7.5, 2, 2, 2. * d, 0.),
+        (7.5, 0, 1, d / 4., d / 4.),
+        // Growing edges can already touch at birth.
+        (6., 1, 0, 0., d),
+        (6., 3, 1, d, 0.),
+        (6., 1, 3, -d, 0.),
+        (2., 0, 1, 0., -d / 4.),
+    ] {
+        let mut shell = regular(4, 8.);
+        let mut hole = regular(4, radius);
+        shell[i].x += dx;
+        shell[i].y += dy;
+        hole[j].x += dy;
+        hole[j].y += dx;
+        let sk = check_one_hole(shell, hole);
+        assert_eq!(
+            sk.finite_segments()
+                .filter(|s| s.start_time > 0. && s.start.distance_to(s.end) > 1.)
+                .count(),
+            4,
+            "expected all four sides of the ridge around the hole"
+        );
+    }
+}
+
+#[test]
+fn scaled_square_ridges_do_not_cross() {
+    let mut shell = regular(4, 256.);
+    shell[1].y -= 1024. * f64::EPSILON;
+    let mut hole = regular(4, 240.);
+    hole[0].x -= 1024. * f64::EPSILON;
+    for _ in 0..4 {
+        for _ in 0..4 {
+            let sk = check_one_hole(shell.clone(), hole.clone());
+            let stop = |x| {
+                sk.finite_segments()
+                    .find(|s| s.start == P::new(x, 0.))
+                    .expect("left corner trajectory")
+                    .end_node()
+            };
+            let (inner, outer) = (stop(-240.), stop(-256.));
+            assert!(
+                sk.finite_segments().any(|s| s.start_node() == inner
+                    && s.end_node() == outer
+                    && s.end.y < s.start.y),
+                "the upper ridge reaches the hole before the shell"
+            );
+            hole.rotate_left(1);
+        }
+        shell.rotate_left(1);
+    }
+}
+
+#[test]
+fn shifted_gable_keeps_the_hole_cycle() {
+    let d = 16. * f64::EPSILON;
+    let gap = 2. * 2_f64.sqrt();
+    let mut shell = rectangle(-8., -16., 16., 8.);
+    shell.insert(3, P::new(0., 0.));
+    let mut hole = rectangle(-6., -14., 12., 8. - gap);
+    hole.insert(3, P::new(-d, -gap + d));
+    check_one_hole(shell, hole);
+}
+
+#[test]
+fn tapered_hole_keeps_its_cycle() {
+    // At the shallowest slopes the moving tip can cross the entire
+    // taper in less than one time ulp.
+    for (y, power, shift) in [(0., 16, 1.), (0., 40, 1.), (0., 50, 8.), (2., 53, 2.)] {
+        let mut hole = rectangle(-6., y - 14., 12., 12.);
+        hole[2].y = y - 2. - 2_f64.powi(-power) + shift * f64::EPSILON;
+        hole[3].y += shift * f64::EPSILON;
+        hole.insert(3, P::new(0., hole[3].y));
+        check_one_hole(rectangle(-8., y - 16., 16., 16.), hole);
+    }
+}
+
+// Offset the sloping edges by two units, then shift the hole's peak.
+// The two peak trajectories must end at opposite ends of a short ridge.
+fn peak_ridge(y: f64, slope: f64, dx: f64, rise: f64) -> surfer2::SkeletonSegment {
+    let gap = 2. * slope.hypot(1.);
+    let mut shell = rectangle(-8., y - 16., 16., 16. - 8. * slope);
+    let peak = P::new(0., y);
+    shell.insert(3, peak);
+    let mut hole = rectangle(-6., y - 14., 12., 12.);
+    hole[2].y = y - gap - 6. * slope;
+    hole[3].y = hole[2].y;
+    let tip = P::new(dx, y - gap + rise);
+    hole.insert(3, tip);
+    let sk = check_one_hole(shell, hole);
+    let stop = |point| {
+        sk.finite_segments()
+            .find(|s| s.start == point)
+            .expect("peak trajectory")
+            .end_node()
+    };
+    let (a, b) = (stop(tip), stop(peak));
+    let ridge = sk
+        .finite_segments()
+        .find(|s| s.start_node() == a && s.end_node() == b)
+        .expect("ridge between the two peak trajectories");
+    assert!(
+        ridge.start.x * dx > 0. && ridge.end.x.abs() < 1e-15,
+        "expected ridge from the shifted peak to x=0, got {ridge:?}"
+    );
+    ridge
+}
+
+#[test]
+fn shallow_peaks_keep_both_sloping_ridges() {
+    for y in [1., 2.] {
+        peak_ridge(y, 1. / 256., 512. * f64::EPSILON, 0.);
+        let slope = 2_f64.powi(-24);
+        peak_ridge(y, slope, f64::EPSILON / slope, f64::EPSILON);
+    }
+}
+
 #[test]
 fn fast_split_child_keeps_its_ridge_at_one_rounded_time() {
-    // Offset the sloping edges by two units, then shift the hole's peak.
-    // The fast child travels from the split to the outer peak's vertical
-    // trajectory. Mirroring the shift changes which trace is emitted first.
-    let slope: f64 = 1. / 256.;
-    let gap = 2. * (1. + slope * slope).sqrt();
+    // Mirroring the shift changes which trace is emitted first.
     for (y, shift) in [(0., 256.), (-2., -1024.), (-2., 1024.)] {
-        let dx = shift * f64::EPSILON;
-        let mut shell = rectangle(-8., y - 16., 16., 16. - 8. * slope);
-        let peak = P::new(0., y);
-        shell.insert(3, peak);
-        let mut hole = rectangle(-6., y - 14., 12., 12.);
-        hole[2].y = y - gap - 6. * slope;
-        hole[3].y = hole[2].y;
-        let tip = P::new(dx, y - gap + f64::EPSILON);
-        hole.insert(3, tip);
-        let (_, sk) = check(shell, vec![hole]);
-        let stop = |point| {
-            sk.finite_segments()
-                .find(|s| s.start == point)
-                .expect("peak trajectory")
-                .end_node()
-        };
-        let (a, b) = (stop(tip), stop(peak));
-        let ridge = sk
-            .finite_segments()
-            .find(|s| s.start_node() == a && s.end_node() == b)
-            .expect("ridge between the two peak trajectories");
+        let ridge = peak_ridge(y, 1. / 256., shift * f64::EPSILON, f64::EPSILON);
         assert_eq!(
             ridge.start_time.to_bits(),
             ridge.end_time.to_bits(),
             "expected equal rounded times for {ridge:?}"
-        );
-        assert!(
-            ridge.start.x * dx > 0. && ridge.end.x.abs() < 1e-15,
-            "expected ridge from the shifted peak to x=0, got {ridge:?}"
         );
     }
 }

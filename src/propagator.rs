@@ -11,7 +11,7 @@ use crate::input::{Polygon, Pslg};
 use crate::stats::Stats;
 use crate::triangulation::around_vertex::{most_around, step_around};
 use crate::triangulation::basic::{build_basic_triangulation, select_polygon_interior};
-use crate::triangulation::collapse::compute_collapse;
+use crate::triangulation::collapse::{compute_collapse, nearer_flank};
 use crate::triangulation::kinetic::event_side;
 use crate::triangulation::refine::{
     apply_event_refinement, do_flip, mark_modified, raw_flip, QueueEnd,
@@ -383,20 +383,7 @@ impl Propagator {
             .iter()
             .min_by(|&&i, &&j| speed(i).total_cmp(&speed(j)))?;
         let point = self.kt.vertices[slow].position_at(time);
-        let mut support_roundoff = 0.0_f64;
-        for &id in tr.wavefronts.iter().flatten() {
-            let edge = &self.kt.edges[id];
-            let line = edge.supporting_line;
-            let distance = line.orientation_point(point) / line.direction.x.hypot(line.direction.y);
-            let offset = time * line.weight;
-            let scale =
-                point.x.abs() + point.y.abs() + line.point.x.abs() + line.point.y.abs() + offset;
-            let tolerance = 16.0 * f64::EPSILON * scale;
-            if (distance - offset).abs() > tolerance {
-                return None;
-            }
-            support_roundoff = support_roundoff.max(tolerance);
-        }
+        let support_roundoff = self.support_roundoff(tid, point, time)?;
         for id in verts {
             let vertex = &self.kt.vertices[id];
             let scale = vertex.pos_zero.x.abs() + vertex.pos_zero.y.abs() + time * speed(id);
@@ -414,6 +401,23 @@ impl Propagator {
             }
         }
         Some(slow)
+    }
+
+    fn support_roundoff(&self, tid: TriangleId, point: Point2, time: f64) -> Option<f64> {
+        let mut roundoff = 0.0_f64;
+        for &id in self.kt.triangles[tid].wavefronts.iter().flatten() {
+            let line = self.kt.edges[id].supporting_line;
+            let distance = line.orientation_point(point) / line.direction.x.hypot(line.direction.y);
+            let offset = time * line.weight;
+            let scale =
+                point.x.abs() + point.y.abs() + line.point.x.abs() + line.point.y.abs() + offset;
+            let tolerance = 16.0 * f64::EPSILON * scale;
+            if (distance - offset).abs() > tolerance {
+                return None;
+            }
+            roundoff = roundoff.max(tolerance);
+        }
+        Some(roundoff)
     }
 
     fn handle_triangle_collapse(
@@ -584,24 +588,38 @@ impl Propagator {
         let posa = self.kt.vertices[va]
             .pos_stop
             .unwrap_or_else(|| self.kt.vertices[va].position_at(time));
-        let opp_pos = self.kt.vertices[v_opp].position_at(time);
-        let opp_meets = !self.kt.vertices[v_opp].is_stopped()
+        let opposite = &self.kt.vertices[v_opp];
+        let opp_pos = opposite.position_at(time);
+        let opp_meets = !opposite.is_stopped()
             && (opp_pos.x - posa.x).abs() <= 1e-12
             && (opp_pos.y - posa.y).abs() <= 1e-12;
 
         // With only two constraints left, no neighbor can schedule the
-        // instantaneous traversal of the final ridge by an opposing vertex.
+        // last ridge. A nearly opposing finite tip can miss its stop by
+        // its speed times the time roundoff. Require both spoke ends to
+        // confirm the junction independently before linking its raw trace.
         let triangle = &self.kt.triangles[tid];
-        let terminal = self.kt.vertices[v_opp].infinite_speed == InfiniteSpeedType::Opposing
-            && !self.kt.vertices[v_opp].is_stopped()
+        let terminal = !opposite.is_stopped()
             && triangle.neighbors.iter().all(Option::is_none)
             && triangle.wavefronts[cw(edge_idx)].is_some()
             && triangle.wavefronts[ccw(edge_idx)].is_some();
-        if opp_meets || terminal {
+        let opposing = terminal && opposite.infinite_speed == InfiniteSpeedType::Opposing;
+        let finite_meeting = terminal
+            && self.kt.bounded_unit_speed()
+            && !opposite.is_initial
+            && self
+                .support_roundoff(tid, posa, time)
+                .is_some_and(|roundoff| {
+                    opp_pos.distance_to(posa) <= roundoff * opposite.speed_bound()
+                        && self.kt.vertices[triangle.vertex(cw(edge_idx))]
+                            .pos_stop
+                            .is_some_and(|p| p.distance_to(posa) <= roundoff)
+                });
+        if opp_meets || opposing || finite_meeting {
             if let Some(tr) = self.kt.triangles.get_mut(tid) {
                 tr.set_dying();
             }
-            if terminal {
+            if opposing {
                 self.kt.stop_vertex_at(v_opp, time, posa)?;
             } else {
                 self.kt.stop_vertex(v_opp, time)?;
@@ -1101,13 +1119,19 @@ impl Propagator {
                 }
             }
         }
+        // A neighboring event can invalidate this same-time collapse.
+        // Keep the finite trajectory for the replacement event even if
+        // its two moving supports are nearly parallel.
+        let keep_motion = self.kt.bounded_unit_speed() && motion == SuccessorMotion::Degenerate;
         let v = self.kt.vertices.get_mut(child).ok_or_else(|| {
             crate::error::PropagationError::TopologyInvariant {
                 detail: format!("leftover collapse: missing split child {child:?}"),
             }
         })?;
-        v.pos_zero = pos;
-        v.velocity = Point2::new(0.0, 0.0);
+        if !keep_motion {
+            v.pos_zero = pos;
+            v.velocity = Point2::new(0.0, 0.0);
+        }
         let tr = self.kt.triangles.get_mut(tid).ok_or_else(|| {
             crate::error::PropagationError::TopologyInvariant {
                 detail: format!("leftover collapse: missing face {tid:?} after decide"),
@@ -1333,10 +1357,12 @@ impl Propagator {
         vb: VertexId,
         time: f64,
     ) -> Result<(), SkeletonError> {
-        // The slow trace loses less precision to cancellation at the
-        // shared stop. Emit it first without changing either raw trace.
+        // Prefer the slower trace unless it runs backwards from birth.
+        // Emission order selects the junction without changing either trace.
         let mut order = [va, vb];
-        if self.kt.bounded_unit_speed()
+        if let Some((i, _)) = self.newborn_meeting(order, time) {
+            order.swap(0, i);
+        } else if self.kt.bounded_unit_speed()
             && self.kt.vertices[va].speed_bound() > self.kt.vertices[vb].speed_bound()
         {
             order.swap(0, 1);
@@ -1427,7 +1453,11 @@ impl Propagator {
     // birth. Use the independent input corner for that junction. A fast
     // child can travel a real distance in one time ulp, so land on the
     // birth itself only when the corner confirms it within roundoff.
-    fn opposing_meeting(&self, verts: [VertexId; 3], time: f64) -> Option<(usize, Point2)> {
+    fn newborn_meeting<const N: usize>(
+        &self,
+        verts: [VertexId; N],
+        time: f64,
+    ) -> Option<(usize, Point2)> {
         if !self.kt.bounded_unit_speed() {
             return None;
         }
@@ -1435,7 +1465,7 @@ impl Propagator {
         let child = vertices.iter().find(|v| {
             v.infinite_speed == InfiniteSpeedType::None
                 && !v.is_initial
-                && v.time_start.to_bits() == time.to_bits()
+                && (time - v.time_start).abs() <= crate::geometry::unit_speed_roundoff(time)
         })?;
         let start = child.pos_start;
         let velocity = child.velocity;
@@ -1472,7 +1502,7 @@ impl Propagator {
         if n_const == 3 {
             let mut verts = [0, 1, 2].map(|i| self.kt.triangles[tid].vertex(i));
             let mut p = None;
-            if let Some((i, point)) = self.opposing_meeting(verts, time) {
+            if let Some((i, point)) = self.newborn_meeting(verts, time) {
                 // Emit the representative first without rewriting either finite trace.
                 verts.swap(0, i);
                 p = Some(point);
@@ -1567,10 +1597,39 @@ impl Propagator {
         let d_cw = pos.distance_to(pcw);
         let counter_distance = pos.distance_to(counter_position);
 
+        // Stopping both flanks would also stop the last tip across
+        // the spoke. Resolve short ridges before rounding the distances.
+        let first = self.kt.triangles[tid].neighbors[vidx].and_then(|id| {
+            let t = &self.kt.triangles[id];
+            let a = &self.kt.vertices[counterclockwise];
+            let b = &self.kt.vertices[v_cw];
+            if self.kt.bounded_unit_speed()
+                && a.is_initial
+                && b.is_initial
+                && t.wavefronts.iter().flatten().count() == 2
+                && t.vertices
+                    .iter()
+                    .flatten()
+                    .any(|&v| self.kt.vertices[v].is_fast())
+            {
+                nearer_flank(a, b, vidx, time, pos)
+            } else {
+                None
+            }
+        });
         let (collapse, o) = if self.kt.vertices[v_cw].infinite_speed != InfiniteSpeedType::None {
             (cw(vidx), counterclockwise)
         } else if self.kt.vertices[counterclockwise].infinite_speed != InfiniteSpeedType::None {
             (ccw(vidx), v_cw)
+        } else if let Some(first) = first {
+            (
+                first,
+                if first == ccw(vidx) {
+                    v_cw
+                } else {
+                    counterclockwise
+                },
+            )
         } else if (d_cw - counter_distance).abs() <= 1e-12 * (1.0 + d_cw) {
             // Equal spokes: stop both, spoke-collapse the remaining neighbor.
             self.kt.stop_vertex(v_cw, time)?;

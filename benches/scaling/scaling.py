@@ -6,6 +6,7 @@ import json
 import math
 import statistics
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -28,10 +29,11 @@ def measure(family, target, variant):
         try:
             output, stderr = run.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
-            status = Path(f"/proc/{run.pid}/status").read_text()
-            for line in status.splitlines():
-                if line.startswith("VmHWM:"):
-                    row["rss_kib"] = int(line.split()[1])
+            with suppress(ProcessLookupError, FileNotFoundError):
+                status = Path(f"/proc/{run.pid}/status").read_text()
+                for line in status.splitlines():
+                    if line.startswith("VmHWM:"):
+                        row["rss_kib"] = int(line.split()[1])
             run.kill()
             output, _ = run.communicate()
             row.update(status="timeout", detail=f"{limit}s")

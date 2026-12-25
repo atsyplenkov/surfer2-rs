@@ -83,7 +83,26 @@ fn check(sk: &Skeleton, polygon: &Polygon, segments: usize) -> Result<usize> {
     Ok(nodes)
 }
 
+fn record_peak() -> Result<()> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let rss = status
+        .lines()
+        .find_map(|s| s.strip_prefix("VmHWM:"))
+        .and_then(|s| s.split_whitespace().next())
+        .ok_or("missing peak RSS")?;
+    writeln!(io::stdout(), "rss_kib={rss}")?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    let result = measure();
+    if result.is_err() {
+        record_peak()?;
+    }
+    result
+}
+
+fn measure() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(family) = args.next().filter(|s| s != "--bench") else {
         return Ok(());
@@ -117,13 +136,7 @@ fn main() -> Result<()> {
     let sk = interior_straight_skeleton(&polygon)?;
     let count = sk.segment_count();
     writeln!(out, "total_ns={} stage=check", start.elapsed().as_nanos())?;
-    let status = std::fs::read_to_string("/proc/self/status")?;
-    let rss = status
-        .lines()
-        .find_map(|s| s.strip_prefix("VmHWM:"))
-        .and_then(|s| s.split_whitespace().next())
-        .ok_or("missing peak RSS")?;
-    writeln!(out, "rss_kib={rss}")?;
+    record_peak()?;
     if count != segments {
         return Err("segment counts disagree".into());
     }

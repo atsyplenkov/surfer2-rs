@@ -84,12 +84,115 @@ graphs. At 0.125, `srpg_iso0019715` includes a collapsed arm of length
 each without writing OBJ data. They remain in the denominator. The test
 will use their references if supplied later.
 
-Two orthogonal polygons passed the original topology checks but differ
-in segment count. `srpg_iso0019715` has 39,427 Rust segments vs 39,428
-in C++; `srpg_iso0030273` has 60,538 vs 60,541. The respective C++ files
-contain one and three edges shorter than 1e-13 source units. This is a
-clue for investigating the differences. The comparison keeps these edges
-and requires equal counts before pairing nodes and comparing event times.
+### Four short edges in two orthogonal polygons
+
+Rust treats four pairs of distinct C++ events as simultaneous. Each pair
+of three-way junctions becomes one four-way junction. This accounts for
+the entire segment deficit: 39,427 vs 39,428 in `srpg_iso0019715` and
+60,538 vs 60,541 in `srpg_iso0030273` (Rust vs C++). The strict audit
+keeps all four edges and fails both comparisons at the segment count.
+
+These are all the interior edges shorter than 1e-13 source units in the
+two frozen files. A is the earlier endpoint and B the later one. Both use
+one-based OBJ indices and `(x, y, t)` coordinates with event time `t`.
+The first row belongs to `srpg_iso0019715`,
+the other three to `srpg_iso0030273`.
+
+| A | B | A `(x, y, t)` | B `(x, y, t)` | Length in xy |
+|---:|---:|---|---|---:|
+| 6225 | 6310 | (1460.024, 98.149, 1.2409999999999997) | (1460.024, 98.1490000000001, 1.2410000000000991) | 9.95e-14 |
+| 3207 | 56746 | (91.49449999999999, 48.4075, 0.8134999999999977) | (91.4945, 48.407500000000006, 0.8135000000000048) | 1.59e-14 |
+| 30074 | 57900 | (354.91999999999996, 438.76199999999994, 0.8909999999999911) | (354.92, 438.762, 0.8910000000000196) | 8.04e-14 |
+| 31882 | 58232 | (332.2215, 369.04650000000004, 1.041499999999985) | (332.2215, 369.0465, 1.0415000000000134) | 5.68e-14 |
+
+#### Where Rust joins the branches
+
+Tracing `FaceHasInfinitelyFastVertexOpposing` at `31b6381` (Linux, Rust
+1.95.0) showed that all four events took the equal-spoke branch in
+[`Propagator::collapse_opposing_fan`](../../../src/propagator.rs). It
+compares the distances from the infinitely fast vertex to its clockwise
+and counterclockwise neighbours. The gap below is the absolute difference
+between those distances. Rust treats a gap at or below
+`1e-12 * (1 + d_cw)` as a tie, where `d_cw` is the clockwise distance.
+The earlier `nearer_flank` check requires a neighbouring triangle with
+two constraints and a fast vertex. Each neighbour here had one constraint
+and no fast vertex.
+
+| A–B | Triangle index | Distance gap | Tie threshold | Rust `NodeId` | Adjacent OBJ vertices after contraction |
+|---|---:|---:|---:|---:|---|
+| 6225–6310 | 3314 | 2.27e-13 | 2.195e-12 | 27497 | 6224, 6294, 6223, 6309 |
+| 3207–56746 | 1674 | 2.84e-14 | 1.561e-12 | 38579 | 3206, 3237, 3126, 3235 |
+| 30074–57900 | 16100 | 1.14e-13 | 1.684e-12 | 39542 | 30068, 30073, 30049, 30051 |
+| 31882–58232 | 17105 | 5.68e-14 | 1.943e-12 | 41326 | 31876, 31881, 31880, 31898 |
+
+The tie rule deliberately stops both neighbours at A's time and links
+both stops head-to-head with the fast vertex. `spoke_collapse_part2`
+continues from that junction. During skeleton assembly,
+[`EndpointUf::from_links`](../../../src/dcel/endpoints.rs) assigns the
+linked endpoints to one node. Its coordinates equal A's except at node
+39542, where Rust uses `y = 438.76200000000006`. All four incident
+branches share that node. The connecting edge is already absent from
+`stored_segments()` before `finite_segments()` applies its 1e-15 cutoff.
+The tolerance is intentional; the loss of four distinct positive-length
+edges is a precision limit of this rule.
+
+#### Diagnostic comparison
+
+We contracted only the four edges above in copies of the references,
+keeping A's coordinates and time and redirecting B's incident edges to A.
+The unchanged matcher found a bijection for every node and identical
+undirected edge multisets. Maximum errors over the paired nodes were:
+
+| Polygon | Nodes | Segments | Max xy distance | Max absolute time error | Tolerance for both |
+|---|---:|---:|---:|---:|---:|
+| `srpg_iso0019715` | 39,428 | 39,427 | 3.22e-13 | 9.95e-14 | 1.30e-7 |
+| `srpg_iso0030273` | 60,539 | 60,538 | 1.27e-13 | 2.84e-14 | 6.87e-8 |
+
+Total lengths and both offsets also passed the existing checks. With
+these copies, all 45 available references matched. The audit still exited
+with failure because the five Koch references were missing.
+
+<details>
+<summary>Repeat the comparison in a temporary directory (Python 3 and jq)</summary>
+
+Run from the repository root after caching the inputs. The command keeps
+the offset records and runs the original test binary on the copies.
+
+```sh
+binary=$(cargo test --release --locked --test salzburg --no-run --message-format=json \
+    | jq -r 'select(.executable != null) | .executable')
+python3 - "$binary" <<'PY'
+import lzma, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+data = Path("benches/data/salzburg")
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work) / data
+    shutil.copytree(data, root)
+    for name, merges in {
+        "srpg_iso0019715": {6310: 6225},
+        "srpg_iso0030273": {56746: 3207, 57900: 30074, 58232: 31882},
+    }.items():
+        path = Path("exact") / (name + ".obj.xz")
+        new_id = {}
+        with lzma.open(data / path, "rt") as src, lzma.open(root / path, "wt") as dst:
+            for line in src:
+                if line.startswith("v "):
+                    i = len(new_id) + 1
+                    if i in merges:
+                        new_id[i] = new_id[merges[i]]
+                        continue
+                    new_id[i] = i - sum(b < i for b in merges)
+                elif line.startswith("f "):
+                    face = [new_id[int(i)] for i in line.split()[1:]]
+                    loop = [str(v) for i, v in enumerate(face) if v != face[i-1]]
+                    line = "f " + " ".join(loop) + "\n"
+                dst.write(line)
+    sys.exit(subprocess.call([sys.argv[1], "cpp_exact", "--ignored"], cwd=work))
+PY
+```
+
+</details>
 
 ### Regenerate the references
 

@@ -103,6 +103,11 @@ criterion = "0.5"
 name = "magadan"
 harness = false
 
+[[bench]]
+name = "scaling"
+path = "benches/scaling/worker.rs"
+harness = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

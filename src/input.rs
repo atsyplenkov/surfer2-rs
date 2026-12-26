@@ -5,7 +5,9 @@
 //! applies them to propagation).
 
 use crate::error::InputError;
-use crate::geometry::{require_finite_point, segments_properly_intersect, Point2};
+use crate::geometry::{require_finite_point, Point2};
+
+mod sweep;
 
 /// Undirected input constraint with multiplicative positive weight.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -319,34 +321,7 @@ fn validate_pslg(vertices: &[Point2], edges: &[InputEdge]) -> Result<(), InputEr
         }
     }
 
-    // Sweep left bounds; only overlapping boxes need robust orientation tests.
-    let points = |i: usize| edges[i].vertices.map(|v| vertices[v]);
-    let mut order: Vec<_> = (0..edges.len())
-        .map(|i| {
-            let [a, b] = points(i);
-            (a.x.min(b.x), i)
-        })
-        .collect();
-    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    for (pos, &(_, i)) in order.iter().enumerate() {
-        let [a0, a1] = points(i);
-        for &(left, j) in &order[pos + 1..] {
-            if left > a0.x.max(a1.x) {
-                break;
-            }
-            let [b0, b1] = points(j);
-            if b0.y.min(b1.y) > a0.y.max(a1.y) || b0.y.max(b1.y) < a0.y.min(a1.y) {
-                continue;
-            }
-            if segments_properly_intersect(a0, a1, b0, b1) {
-                return Err(InputError::CrossingConstraints {
-                    e0: i.min(j),
-                    e1: i.max(j),
-                });
-            }
-        }
-    }
-    Ok(())
+    sweep::check_crossings(vertices, edges)
 }
 
 /// Odd-even fill rule; boundary counts as outside for hole nesting probes.
@@ -416,6 +391,58 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, InputError::CrossingConstraints { .. }));
+    }
+
+    #[test]
+    fn crossing_sweep_matches_open_segments_on_a_grid() {
+        let points: Vec<_> = (0..9)
+            .map(|i| Point2::new(f64::from(i % 3), f64::from(i / 3)))
+            .collect();
+        let edges: Vec<_> = (0..9)
+            .flat_map(|i| (0..i).map(move |j| InputEdge::new(i, j, 1.)))
+            .collect();
+        let crosses = |a: InputEdge, b: InputEdge| {
+            let [p, q] = a.vertices.map(|i| points[i]);
+            let [r, s] = b.vertices.map(|i| points[i]);
+            crate::geometry::segments_properly_intersect(p, q, r, s)
+        };
+        for (i, &a) in edges.iter().enumerate() {
+            for (j, &b) in edges[..i].iter().enumerate() {
+                for &c in &edges[..j] {
+                    let expected = crosses(a, b) || crosses(a, c) || crosses(b, c);
+                    let result = Pslg::new(points.clone(), vec![a, b, c]);
+                    assert_eq!(
+                        matches!(result, Err(InputError::CrossingConstraints { .. })),
+                        expected,
+                        "edges {a:?}, {b:?}, {c:?}"
+                    );
+                    if !expected {
+                        result.expect(
+                            "shared endpoints, T contacts and collinear overlaps are legal",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crossing_at_a_shared_endpoint_of_other_edges() {
+        let points = [
+            [-2., 0.],
+            [2., 0.],
+            [-0., -2.],
+            [0., 2.],
+            [-1., -1.],
+            [0., 0.],
+            [1., 1.],
+        ];
+        let edges = [[4, 5], [5, 6], [1, 0], [3, 2]];
+        assert_eq!(
+            Pslg::from_flat(&points, &edges, None).expect_err("horizontal crosses vertical"),
+            InputError::CrossingConstraints { e0: 2, e1: 3 },
+            "the two contacts must not hide a proper crossing"
+        );
     }
 
     #[test]

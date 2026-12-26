@@ -17,7 +17,7 @@ use crate::triangulation::refine::{
     apply_event_refinement, do_flip, mark_modified, raw_flip, QueueEnd,
 };
 use crate::triangulation::{initialize_kinetic, KineticTriangulation, TriangleId};
-use crate::wavefront::edge::WavefrontEdge;
+use crate::wavefront::edge::{EdgeId, WavefrontEdge};
 use crate::wavefront::split_leftover::{
     classify_successor_motion, leftover_resolve, leftover_schedule, LeftoverSchedule,
     SuccessorMotion,
@@ -387,7 +387,7 @@ impl Propagator {
             .iter()
             .min_by(|&&i, &&j| speed(i).total_cmp(&speed(j)))?;
         let point = self.kt.vertices[slow].position_at(time);
-        let support_roundoff = self.support_roundoff(tid, point, time)?;
+        let support_roundoff = self.support_roundoff(&tr.wavefronts, point, time)?;
         for id in verts {
             let vertex = &self.kt.vertices[id];
             let scale = vertex.pos_zero.x.abs() + vertex.pos_zero.y.abs() + time * speed(id);
@@ -407,9 +407,9 @@ impl Propagator {
         Some(slow)
     }
 
-    fn support_roundoff(&self, tid: TriangleId, point: Point2, time: f64) -> Option<f64> {
+    fn support_roundoff(&self, edges: &[Option<EdgeId>], point: Point2, time: f64) -> Option<f64> {
         let mut roundoff = 0.0_f64;
-        for &id in self.kt.triangles[tid].wavefronts.iter().flatten() {
+        for &id in edges.iter().flatten() {
             let line = self.kt.edges[id].supporting_line;
             let distance = line.orientation_point(point) / line.direction.x.hypot(line.direction.y);
             let offset = time * line.weight;
@@ -597,6 +597,17 @@ impl Propagator {
         let opp_meets = !opposite.is_stopped()
             && (opp_pos.x - posa.x).abs() <= 1e-12
             && (opp_pos.y - posa.y).abs() <= 1e-12;
+        // A sharp reflex corner travels much farther than its supports.
+        // Resolve a common stop before rewriting the fan: extrapolation
+        // of a new successor can otherwise invert the next spoke.
+        let reflex_meeting = !opposite.is_stopped()
+            && self.kt.bounded_unit_speed()
+            && opposite.is_initial
+            && opposite.is_reflex_or_straight()
+            && opposite.incident_edges.iter().all(Option::is_some)
+            && self
+                .support_roundoff(&opposite.incident_edges, posa, time)
+                .is_some_and(|error| opp_pos.distance_to(posa) <= error * opposite.speed_bound());
 
         // With only two constraints left, no neighbor can schedule the
         // last ridge. A nearly opposing finite tip can miss its stop by
@@ -612,18 +623,18 @@ impl Propagator {
             && self.kt.bounded_unit_speed()
             && !opposite.is_initial
             && self
-                .support_roundoff(tid, posa, time)
+                .support_roundoff(&triangle.wavefronts, posa, time)
                 .is_some_and(|roundoff| {
                     opp_pos.distance_to(posa) <= roundoff * opposite.speed_bound()
                         && self.kt.vertices[triangle.vertex(cw(edge_idx))]
                             .pos_stop
                             .is_some_and(|p| p.distance_to(posa) <= roundoff)
                 });
-        if opp_meets || opposing || finite_meeting {
+        if opp_meets || reflex_meeting || opposing || finite_meeting {
             if let Some(tr) = self.kt.triangles.get_mut(tid) {
                 tr.set_dying();
             }
-            if opposing {
+            if opposing || reflex_meeting {
                 self.kt.stop_vertex_at(v_opp, time, posa)?;
             } else {
                 self.kt.stop_vertex(v_opp, time)?;

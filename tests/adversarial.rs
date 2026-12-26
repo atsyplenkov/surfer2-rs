@@ -496,6 +496,16 @@ fn stress() {
 }
 
 #[test]
+fn nearly_simultaneous_spoke_collapses_keep_the_star_connected() {
+    let points = star(50_000, 0);
+    let indices = [
+        49849, 95374, 95375, 95380, 95381, 95382, 95432, 95433, 95434, 95438, 95439, 95440, 95490,
+        95491, 95492, 95496, 95497, 95498, 95554, 95555, 95556, 95611, 95612, 95613, 95614, 99962,
+    ];
+    check(indices.map(|i| points[i]).to_vec(), vec![]);
+}
+
+#[test]
 fn flip_heavy_stars() {
     for n in [32, 64] {
         flips(n);

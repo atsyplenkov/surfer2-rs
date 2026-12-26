@@ -13,7 +13,7 @@ pub(crate) type Corner = (TriangleId, Side);
 pub(crate) fn collect_fan(
     kt: &KineticTriangulation,
     start: Corner,
-    turn: fn(Side) -> Side,
+    turn: impl Fn(Side) -> Side + Copy,
     path: &mut Vec<Corner>,
 ) -> Result<EdgeId, PropagationError> {
     path.clear();
@@ -52,10 +52,11 @@ pub(crate) fn collect_fan(
 }
 
 /// Cross a spoke in the `cw` or `ccw` direction, preserving the fan vertex.
+#[inline]
 pub(crate) fn step_around(
     kt: &KineticTriangulation,
     (id, i): Corner,
-    turn: fn(Side) -> Side,
+    turn: impl Fn(Side) -> Side + Copy,
 ) -> Result<Corner, PropagationError> {
     let t = &kt.triangles[id];
     let side = turn(i);
@@ -63,7 +64,7 @@ pub(crate) fn step_around(
         detail: format!("fan at {id:?} corner {i}, side {side}: {why}"),
     };
     let next = t.neighbors[side].ok_or_else(|| invalid("missing neighbor"))?;
-    if t.wavefronts[side].is_some() || kt.neighbor_side(id, next) != Some(side) {
+    if t.wavefronts[side].is_some() || t.neighbors[..side].contains(&Some(next)) {
         return Err(invalid("ambiguous neighbor"));
     }
     let back = kt

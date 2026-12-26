@@ -31,6 +31,13 @@ pub(crate) fn initialize_kinetic(
     let mut kt = KineticTriangulation::new();
     kt.restrict_component = restrict;
 
+    if let Some(interior) = interior_filter {
+        // A polygon has one initial sector per boundary edge. Each retiring
+        // triangle can add up to two successors when it splits a fan.
+        kt.vertices
+            .reserve(input.vertex_count() + input.edges().len() + 2 * interior.len());
+    }
+
     // One kinetic vertex per input vertex (bevels added later for degree-1).
     let mut input_vertex_ids = Vec::with_capacity(input.vertex_count());
     for (vi, p) in input.vertices().iter().enumerate() {
@@ -52,8 +59,8 @@ pub(crate) fn initialize_kinetic(
         k
     });
     let mut tri_map: Vec<Option<TriangleId>> = vec![None; basic.triangles.len()];
-    let mut tid_to_ti: std::collections::HashMap<TriangleId, usize> =
-        std::collections::HashMap::new();
+    // Finite triangles receive consecutive queue indices before the hull is added.
+    let mut basic_by_tidx = Vec::new();
     for (ti, tri) in basic.triangles.iter().enumerate() {
         if let Some(ref k) = keep {
             if !k[ti] {
@@ -75,7 +82,7 @@ pub(crate) fn initialize_kinetic(
             kt.set_vertex(tid, i, input_vertex_ids[tri[i]]);
         }
         tri_map[ti] = Some(tid);
-        tid_to_ti.insert(tid, ti);
+        basic_by_tidx.push(ti);
     }
 
     // Neighbors across unconstrained sides.
@@ -104,9 +111,8 @@ pub(crate) fn initialize_kinetic(
         attach_unbounded_hull(&mut kt, basic, &tri_map, &input_vertex_ids, restrict);
     }
 
-    create_wavefront_edges(&mut kt, input, basic, &tid_to_ti)?;
+    create_wavefront_edges(&mut kt, input, basic, &basic_by_tidx)?;
     create_kinetic_vertices(&mut kt, input)?;
-    create_bevels(&mut kt, input)?;
     refine_triangulation_initial(&mut kt);
     kt.has_nonunit_weight = kt
         .edges
@@ -120,7 +126,7 @@ fn create_wavefront_edges(
     kt: &mut KineticTriangulation,
     input: &Pslg,
     basic: &BasicTriangulation,
-    tid_to_ti: &std::collections::HashMap<TriangleId, usize>,
+    basic_by_tidx: &[usize],
 ) -> Result<(), SkeletonError> {
     use crate::triangulation::kinetic::{ccw, cw};
     // Wavefront edges: one per constrained triangle side, oriented so the left
@@ -135,8 +141,8 @@ fn create_wavefront_edges(
                     continue;
                 }
             }
-            let source_edge = tid_to_ti
-                .get(&tid)
+            let source_edge = basic_by_tidx
+                .get(crate::index(kt.triangles[tid].tidx))
                 .and_then(|&ti| basic.constraints[ti][s])
                 .or_else(|| {
                     let t = &kt.triangles[tid];
@@ -464,16 +470,13 @@ fn create_kinetic_vertices(
             }
         }
     }
+    if deg.contains(&1) {
+        create_bevels(kt, &deg)?;
+    }
     Ok(())
 }
 
-fn create_bevels(kt: &mut KineticTriangulation, input: &Pslg) -> Result<(), SkeletonError> {
-    let mut deg = vec![0u32; input.vertex_count()];
-    for e in input.edges() {
-        deg[e.vertices[0]] += 1;
-        deg[e.vertices[1]] += 1;
-    }
-
+fn create_bevels(kt: &mut KineticTriangulation, deg: &[u32]) -> Result<(), SkeletonError> {
     // C++ walks triangles in id order and bevels the first NULL slot at
     // each degree-1 vertex; later incidents already have a kinetic vertex.
     let mut starts: Vec<(i32, u32, TriangleId, usize, u32)> = kt
@@ -492,7 +495,7 @@ fn create_bevels(kt: &mut KineticTriangulation, input: &Pslg) -> Result<(), Skel
         })
         .collect();
     starts.sort_unstable_by_key(|s| (s.0, s.1));
-    let mut seen = vec![false; input.vertex_count()];
+    let mut seen = vec![false; deg.len()];
     for (_, _, tid, i, src) in starts {
         if seen[crate::index(src)] {
             continue;

@@ -9,7 +9,7 @@ use crate::event::{CollapseSpec, CollapseType, EventQueue};
 use crate::geometry::Point2;
 use crate::input::{Polygon, Pslg};
 use crate::stats::Stats;
-use crate::triangulation::around_vertex::{collect_fan, step_around};
+use crate::triangulation::around_vertex::{collect_fan, step_around, Corner};
 use crate::triangulation::basic::{build_basic_triangulation, select_polygon_interior};
 use crate::triangulation::collapse::{compute_collapse, nearer_flank};
 use crate::triangulation::kinetic::event_side;
@@ -47,6 +47,8 @@ pub struct Propagator {
     pub(crate) kt: KineticTriangulation,
     /// Scheduled triangle collapses and deferred updates.
     queue: EventQueue,
+    /// Scratch path for validating a surviving fan before rewriting its corners.
+    fan: Vec<Corner>,
     /// Current component's wavefront time.
     time: f64,
     /// Cumulative event counters.
@@ -88,6 +90,7 @@ impl Propagator {
         Ok(Self {
             kt,
             queue,
+            fan: Vec::new(),
             time: 0.0,
             stats: Stats::default(),
             finalized: false,
@@ -120,6 +123,7 @@ impl Propagator {
         Ok(Self {
             kt,
             queue,
+            fan: Vec::new(),
             time: 0.0,
             stats: Stats::default(),
             finalized: false,
@@ -1415,7 +1419,7 @@ impl Propagator {
         &mut self,
         start: TriangleId,
         v_idx: usize,
-        turn: fn(usize) -> usize,
+        turn: impl Fn(usize) -> usize + Copy,
         new_v: VertexId,
     ) -> Result<(), SkeletonError> {
         // The dying face may already have transferred its constraint to
@@ -1425,9 +1429,8 @@ impl Propagator {
             return Ok(());
         }
         let first = step_around(&self.kt, (start, v_idx), turn)?;
-        let mut fan = Vec::new();
-        collect_fan(&self.kt, first, turn, &mut fan)?;
-        for (id, idx) in fan {
+        collect_fan(&self.kt, first, turn, &mut self.fan)?;
+        for &(id, idx) in &self.fan {
             self.kt.set_vertex(id, idx, new_v);
             mark_modified(&mut self.kt, Some(&mut self.queue), id, QueueEnd::Back);
         }

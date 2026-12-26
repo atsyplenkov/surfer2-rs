@@ -257,9 +257,10 @@ pub(crate) struct KineticTriangulation {
     pub tidx_in_check_refinement: Vec<bool>,
     /// Immutable after wavefront edges are created. Weights never change.
     pub has_nonunit_weight: bool,
-    /// Vertices that received a finite stop since the last clear; used by
-    /// `Propagator::seal_stops` so discovery stays O(stopped), not O(arena).
+    /// Finite stops in arrival order at this wavefront time.
     pub(crate) seal_candidates: Vec<VertexId>,
+    /// Previously recorded stops moved by a later event.
+    pub(crate) amended_stops: Vec<(VertexId, Point2)>,
 }
 
 /// Origin of a face recorded during propagation.
@@ -477,6 +478,8 @@ impl KineticTriangulation {
         let inc = vert.incident_edges;
         if stopped {
             if amend {
+                self.amended_stops
+                    .push((v, vert.pos_stop.expect("amendment requires a stop")));
                 self.vertices[v].pos_stop = Some(pos);
                 if let Some(arc) = self
                     .arcs

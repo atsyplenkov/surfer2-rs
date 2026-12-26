@@ -28,6 +28,9 @@ use crate::wavefront::vertex::{
 };
 use crate::{ComponentMode, Options};
 
+mod stops;
+use stops::StopIndex;
+
 /// UTM / metre-valued inputs: 5 mm snap. Unit `GraphML` uses near-exact
 /// equality so C++ double's ~1e-11 hub chords are not merged.
 const JUNCTION_EPS_METRE: f64 = 5e-3;
@@ -61,6 +64,7 @@ pub struct Propagator {
     last_event_component: i32,
     /// Scale-aware stand-in for C++ exact `pos_stop` equality.
     junction_eps: f64,
+    stops: StopIndex,
 }
 
 impl Propagator {
@@ -98,6 +102,7 @@ impl Propagator {
             last_event_time: f64::NEG_INFINITY,
             last_event_component: -1,
             junction_eps,
+            stops: StopIndex::default(),
         })
     }
 
@@ -131,17 +136,21 @@ impl Propagator {
             last_event_time: f64::NEG_INFINITY,
             last_event_component: -1,
             junction_eps,
+            stops: StopIndex::default(),
         })
     }
 
-    fn same_stop(&self, a: Point2, b: Point2) -> bool {
-        let tolerance = if self.kt.bounded_unit_speed() {
+    fn stop_tolerance(&self) -> f64 {
+        if self.kt.bounded_unit_speed() {
             self.junction_eps
                 .max(crate::geometry::unit_speed_roundoff(self.time))
         } else {
             self.junction_eps
-        };
-        a.distance_to(b) <= tolerance
+        }
+    }
+
+    fn same_stop(&self, a: Point2, b: Point2) -> bool {
+        a.distance_to(b) <= self.stop_tolerance()
     }
 
     /// Returns the current wavefront time, which can reset between components.
@@ -205,7 +214,6 @@ impl Propagator {
             self.simultaneous_streak = 0;
             self.last_event_time = f64::NEG_INFINITY;
             self.last_event_component = spec.component;
-            self.kt.seal_candidates.clear();
         }
         if spec.time <= self.last_event_time {
             self.simultaneous_streak += 1;
@@ -222,6 +230,7 @@ impl Propagator {
             // New kinetic time: drop prior-time stop candidates. Keep the list
             // across same-time events so seal still sees co-timed stops.
             self.kt.seal_candidates.clear();
+            self.stops.clear();
         }
 
         self.time = spec.time;
@@ -1210,36 +1219,6 @@ impl Propagator {
         self.kt.footprint_extent() * 1e-4
     }
 
-    /// C++: a stopped vertex always has `next_vertex` on both sides.
-    fn seal_stops(&mut self, time: f64) {
-        let stopped: Vec<(VertexId, Point2)> = self
-            .kt
-            .seal_candidates
-            .iter()
-            .filter_map(|&id| {
-                if self.kt.infinite_vertex == Some(id) {
-                    return None;
-                }
-                let v = self.kt.vertices.get(id)?;
-                match (v.time_stop, v.pos_stop) {
-                    (Some(stop_t), Some(pos))
-                        if (stop_t - time).abs() <= 1e-9 * (1.0 + time.abs()) =>
-                    {
-                        Some((id, pos))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-        for i in 0..stopped.len() {
-            for j in (i + 1)..stopped.len() {
-                if self.same_stop(stopped[i].1, stopped[j].1) {
-                    self.set_next_vertex(stopped[i].0, 1, stopped[j].0, VertexLink::HeadToHead);
-                }
-            }
-        }
-    }
-
     /// C++ `assert(!has_stopped() ^ !!next_vertex[i])` on both sides.
     fn fill_missing_next(&mut self) {
         let ids: Vec<_> = self.kt.vertices.keys().collect();
@@ -2198,6 +2177,85 @@ mod tests {
             );
         }
         (prop, v)
+    }
+
+    fn stop_batch() -> (Propagator, [VertexId; 4]) {
+        let (mut prop, _) = fan(2);
+        prop.time = 1.;
+        let ids = [(); 4].map(|()| {
+            prop.kt.vertices.insert(WavefrontVertex::new_kinetic(
+                Point2::default(),
+                Point2::default(),
+                0.,
+                InfiniteSpeedType::None,
+            ))
+        });
+        (prop, ids)
+    }
+
+    #[test]
+    fn simultaneous_stops_link_in_stop_order_across_events() {
+        let (mut prop, [a, b, c, d]) = stop_batch();
+        let first = Point2::new(0., 1.);
+        let second = Point2::new(-prop.junction_eps / 2., 1.);
+        for id in [c, a] {
+            prop.kt
+                .stop_vertex_at(id, prop.time, first)
+                .expect("first pair");
+        }
+        prop.seal_stops(prop.time);
+        for id in [d, b] {
+            prop.kt
+                .stop_vertex_at(id, prop.time, second)
+                .expect("second pair");
+        }
+        prop.seal_stops(prop.time);
+        let links = [c, a, d, b].map(|id| prop.kt.vertices[id].next_vertex);
+        assert_eq!(
+            links,
+            [
+                [None, Some(a)],
+                [Some(c), Some(d)],
+                [Some(c), Some(b)],
+                [Some(c), None]
+            ],
+            "each side keeps its first matching stop"
+        );
+    }
+
+    #[test]
+    fn amended_stop_keeps_its_place_and_leaves_the_old_junction() {
+        let (mut prop, [a, b, c, d]) = stop_batch();
+        let old = Point2::default();
+        let new = Point2::new(2., 3.);
+        prop.kt
+            .stop_vertex_at(a, prop.time, old)
+            .expect("short trace");
+        prop.kt
+            .stop_vertex_at(b, prop.time, new)
+            .expect("other junction");
+        prop.seal_stops(prop.time);
+        prop.kt
+            .stop_vertex_at(a, prop.time, new)
+            .expect("amended trace");
+        prop.kt
+            .stop_vertex_at(c, prop.time, new)
+            .expect("later arrival");
+        prop.kt
+            .stop_vertex_at(d, prop.time, old)
+            .expect("old junction");
+        prop.seal_stops(prop.time);
+        let links = [a, b, c, d].map(|id| prop.kt.vertices[id].next_vertex);
+        assert_eq!(
+            links,
+            [
+                [None, Some(b)],
+                [Some(a), Some(c)],
+                [Some(a), None],
+                [None, None]
+            ],
+            "a moved stop participates at its amended position"
+        );
     }
 
     #[test]

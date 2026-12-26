@@ -15,6 +15,40 @@ type Ring = Vec<P>;
 mod shapes;
 use shapes::{comb, holes, rectangle, regular, star};
 
+fn check_fan_initialization(shell: Ring, holes: Vec<Ring>) {
+    let polygon = Polygon::new(shell, holes).expect("valid generator output");
+    let prop = Propagator::from_polygon(&polygon)
+        .unwrap_or_else(|err| panic!("{} vertices: {err}", polygon.vertices().len()));
+    assert!(
+        prop.next_event().expect("seeded queue").is_some(),
+        "no event for {} vertices",
+        polygon.vertices().len()
+    );
+}
+
+#[test]
+fn long_comb_fan() {
+    for n in [39_996, 40_000] {
+        check_fan_initialization(comb(n / 4, 0.75, 0.), vec![]);
+    }
+}
+
+#[test]
+fn long_hole_row_fan() {
+    for n in [39_992, 39_996] {
+        let (shell, row) = holes(n / 4 - 1, 0.5);
+        check_fan_initialization(shell, row);
+    }
+}
+
+#[test]
+#[ignore = "large initialization stress check"]
+fn long_fans_at_100k() {
+    check_fan_initialization(comb(25_000, 0.75, 0.), vec![]);
+    let (shell, row) = holes(24_999, 0.5);
+    check_fan_initialization(shell, row);
+}
+
 // Offset both sides of a square spiral. A half turn supplies the other arm.
 fn spiral(turns: u32, width: f64) -> Ring {
     let arm = |d: f64| {

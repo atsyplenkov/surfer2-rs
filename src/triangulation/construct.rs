@@ -12,7 +12,7 @@
 use crate::error::SkeletonError;
 use crate::geometry::Point2;
 use crate::input::Pslg;
-use crate::triangulation::around_vertex::{most_around, step_around};
+use crate::triangulation::around_vertex::collect_fan;
 use crate::triangulation::basic::BasicTriangulation;
 use crate::triangulation::kinetic::{KineticTriangulation, SkeletonFaceMeta, TriangleId};
 use crate::triangulation::refine::{raw_flip, refine_triangulation_initial};
@@ -411,6 +411,7 @@ fn create_kinetic_vertices(
     }
 
     let tids: Vec<_> = kt.triangles.keys().collect();
+    let mut fan = Vec::new();
     for tid in tids {
         if !kt
             .triangles
@@ -438,27 +439,13 @@ fn create_kinetic_vertices(
                 continue;
             }
 
-            let mut most = (tid, i);
-            let mut guard = 0;
-            loop {
-                guard += 1;
-                if guard > 10_000 {
-                    return Err(crate::error::PropagationError::TopologyInvariant {
-                        detail: "kinetic vertex fan did not terminate".into(),
-                    }
-                    .into());
+            let r = collect_fan(kt, (tid, i), cw, &mut fan)?;
+            if l == r || !kt.edges.contains_key(l) || kt.triangles[tid].neighbors[ccw(i)].is_some()
+            {
+                return Err(crate::error::PropagationError::TopologyInvariant {
+                    detail: format!("invalid sector boundaries at {tid:?} corner {i}"),
                 }
-                match step_around(kt, most.0, most.1, cw) {
-                    Some(n) if n != (tid, i) => most = n,
-                    _ => break,
-                }
-            }
-            let Some(r) = kt.triangles[most.0].wavefronts[cw(most.1)] else {
-                // Degree-1: bevels later.
-                continue;
-            };
-            if l == r {
-                continue;
+                .into());
             }
 
             let pos = kt.vertices[start_v].pos_zero;
@@ -472,21 +459,8 @@ fn create_kinetic_vertices(
             nv.incident_edges = [Some(l), Some(r)];
             let nvid = kt.vertices.insert(nv);
 
-            let mut walk = Some((tid, i));
-            let mut wguard = 0;
-            while let Some((id, idx)) = walk {
-                wguard += 1;
-                if wguard > 10_000 {
-                    break;
-                }
-                if kt.infinite_vertex == kt.triangles[id].vertices[idx] {
-                    break;
-                }
+            for &(id, idx) in &fan {
                 kt.set_vertex(id, idx, nvid);
-                walk = step_around(kt, id, idx, cw);
-                if walk == Some((tid, i)) {
-                    break;
-                }
             }
         }
     }
@@ -536,12 +510,10 @@ fn create_bevels_at_vertex(
 ) -> Result<(), SkeletonError> {
     use crate::triangulation::kinetic::{ccw, cw};
 
-    let (fan_start, fan_end) = (most_around(kt, tid, i, ccw), most_around(kt, tid, i, cw));
-    let l = kt.triangles[fan_start.0].wavefronts[ccw(fan_start.1)];
-    let r = kt.triangles[fan_end.0].wavefronts[cw(fan_end.1)];
-    let (Some(l), Some(r)) = (l, r) else {
-        return Ok(());
-    };
+    let mut fan = Vec::new();
+    let l = collect_fan(kt, (tid, i), ccw, &mut fan)?;
+    let start = *fan.last().expect("fan includes its starting corner");
+    let r = collect_fan(kt, start, cw, &mut fan)?;
     // ponytail: C++ aborts on unequal weights / reflex bevels
     if (kt.edges[l].supporting_line.weight - kt.edges[r].supporting_line.weight).abs() > 0.0 {
         return Ok(());
@@ -574,65 +546,49 @@ fn create_bevels_at_vertex(
         b.prev_vertex[1] = Some(v1);
     }
 
-    // Stamp most-ccw side with v0, split once, rest with v1.
-    let mut t_it = fan_start;
-    let mut new_v = v0;
-    let mut current_edge = bevel_id;
-    let mut last = false;
-    let mut guard = 0;
-    while kt.triangles.get(t_it.0).is_some() {
-        guard += 1;
-        if guard > 10_000 {
-            break;
-        }
-        kt.set_vertex(t_it.0, t_it.1, new_v);
-        let next_cw = step_around(kt, t_it.0, t_it.1, cw);
+    // The split initializes the inserted triangle with v1. Its optional
+    // flip only touches the current and inserted triangles, so the original
+    // suffix still identifies exactly the corners left to assign.
+    for (index, &t_it) in fan.iter().enumerate() {
+        kt.set_vertex(t_it.0, t_it.1, v0);
+        let next_cw = fan.get(index + 1);
         let ccw_vid = kt.triangles[t_it.0].vertices[ccw(t_it.1)];
         let infinite_ccw = ccw_vid.is_some() && ccw_vid == kt.infinite_vertex;
-        let (split_this, need_flip) = if last {
-            (false, false)
-        } else if next_cw.is_none() {
-            (true, false)
-        } else if infinite_ccw {
-            // C++ unbounded: split if next-cw's ccw is not strictly left of
-            // the current supporting line; flip if this triangle's cw is.
-            let next_t = next_cw.expect("nonterminal fan has a clockwise neighbor");
-            let next_corner = kt.triangles[next_t.0].vertices[ccw(next_t.1)];
-            if let Some(nv) = next_corner.filter(|v| Some(*v) != kt.infinite_vertex) {
-                let sl = kt.edges[current_edge].supporting_line;
-                let split = sl.orientation_point(kt.vertices[nv].pos_zero) <= 0.0;
-                let flip = split
-                    && kt.triangles[t_it.0].vertices[cw(t_it.1)]
-                        .filter(|v| Some(*v) != kt.infinite_vertex)
-                        .is_some_and(|v| sl.orientation_point(kt.vertices[v].pos_zero) > 0.0);
-                (split, flip)
-            } else {
-                (true, false)
+        let (split_this, need_flip) = match next_cw {
+            None => (true, false),
+            Some(next_t) if infinite_ccw => {
+                // C++ unbounded: split if next-cw's ccw is not strictly left of
+                // the current supporting line; flip if this triangle's cw is.
+                let next_corner = kt.triangles[next_t.0].vertices[ccw(next_t.1)];
+                if let Some(nv) = next_corner.filter(|v| Some(*v) != kt.infinite_vertex) {
+                    let sl = kt.edges[bevel_id].supporting_line;
+                    let split = sl.orientation_point(kt.vertices[nv].pos_zero) <= 0.0;
+                    let flip = split
+                        && kt.triangles[t_it.0].vertices[cw(t_it.1)]
+                            .filter(|v| Some(*v) != kt.infinite_vertex)
+                            .is_some_and(|v| sl.orientation_point(kt.vertices[v].pos_zero) > 0.0);
+                    (split, flip)
+                } else {
+                    (true, false)
+                }
             }
-        } else {
-            match ccw_vid {
+            Some(_) => match ccw_vid {
                 Some(cv) => {
                     let p = kt.vertices[cv].pos_zero;
                     let cross = bevel_dir.x * (p.y - pos.y) - bevel_dir.y * (p.x - pos.x);
                     (cross > 0.0, false)
                 }
                 None => (true, false),
-            }
+            },
         };
-        if split_this && !last {
-            let new_t = split_vertex_bevel(kt, t_it.0, t_it.1, current_edge, v1);
+        if split_this {
+            let new_t = split_vertex_bevel(kt, t_it.0, t_it.1, bevel_id, v1);
             if need_flip {
-                if let Some(nid) = kt.triangles[new_t].neighbors[0] {
-                    raw_flip(kt, new_t, 0, nid)?;
-                }
+                raw_flip(kt, new_t, 0, t_it.0)?;
             }
-            last = true;
-            new_v = v1;
-            current_edge = r;
-            t_it = (new_t, 0);
-        } else if let Some(n) = next_cw {
-            t_it = n;
-        } else {
+            for &(id, idx) in &fan[index + 1..] {
+                kt.set_vertex(id, idx, v1);
+            }
             break;
         }
     }

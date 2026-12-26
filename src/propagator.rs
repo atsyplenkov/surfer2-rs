@@ -9,7 +9,7 @@ use crate::event::{CollapseSpec, CollapseType, EventQueue};
 use crate::geometry::Point2;
 use crate::input::{Polygon, Pslg};
 use crate::stats::Stats;
-use crate::triangulation::around_vertex::{most_around, step_around};
+use crate::triangulation::around_vertex::{collect_fan, step_around};
 use crate::triangulation::basic::{build_basic_triangulation, select_polygon_interior};
 use crate::triangulation::collapse::{compute_collapse, nearer_flank};
 use crate::triangulation::kinetic::event_side;
@@ -773,8 +773,8 @@ impl Propagator {
             nv.prev_vertex[1] = Some(vb);
         }
 
-        self.rewrite_star_side(tid, ccw(edge_idx), ccw, nvid);
-        self.rewrite_star_side(tid, cw(edge_idx), cw, nvid);
+        self.rewrite_star_side(tid, ccw(edge_idx), ccw, nvid)?;
+        self.rewrite_star_side(tid, cw(edge_idx), cw, nvid)?;
         // set_vertex may have written nvid into the wrong endpoint slot.
         if let (Some(eid), Some(far)) = (incoming_edge, incoming_start) {
             if let Some(e) = self.kt.edges.get_mut(eid) {
@@ -998,8 +998,8 @@ impl Propagator {
             tr.set_dying();
         }
 
-        self.rewrite_star_side(tid, edge_idx, cw, first_successor);
-        self.rewrite_star_side(tid, edge_idx, ccw, second_successor);
+        self.rewrite_star_side(tid, edge_idx, cw, first_successor)?;
+        self.rewrite_star_side(tid, edge_idx, ccw, second_successor)?;
 
         if let Some(na) = neighbor_a {
             if let Some(i) = self.kt.neighbor_side(na, tid) {
@@ -1417,23 +1417,21 @@ impl Propagator {
         v_idx: usize,
         turn: fn(usize) -> usize,
         new_v: VertexId,
-    ) {
-        let mut cur = step_around(&self.kt, start, v_idx, turn);
-        let mut guard = 0;
-        while let Some((id, idx)) = cur {
-            guard += 1;
-            if guard > 10_000 || id == start {
-                break;
-            }
-            if self.kt.infinite_vertex == self.kt.triangles[id].vertices[idx] {
-                break;
-            }
-            self.kt.set_vertex(id, idx, new_v);
-            if self.kt.triangles[id].live() {
-                mark_modified(&mut self.kt, Some(&mut self.queue), id, QueueEnd::Back);
-            }
-            cur = step_around(&self.kt, id, idx, turn);
+    ) -> Result<(), SkeletonError> {
+        // The dying face may already have transferred its constraint to
+        // the first neighbor. Only the surviving part of the fan is live.
+        let t = &self.kt.triangles[start];
+        if t.neighbors[turn(v_idx)].is_none() || t.vertices[v_idx] == self.kt.infinite_vertex {
+            return Ok(());
         }
+        let first = step_around(&self.kt, (start, v_idx), turn)?;
+        let mut fan = Vec::new();
+        collect_fan(&self.kt, first, turn, &mut fan)?;
+        for (id, idx) in fan {
+            self.kt.set_vertex(id, idx, new_v);
+            mark_modified(&mut self.kt, Some(&mut self.queue), id, QueueEnd::Back);
+        }
+        Ok(())
     }
 
     fn handle_flip(&mut self, tid: TriangleId, spec: CollapseSpec) -> Result<(), SkeletonError> {
@@ -1550,35 +1548,50 @@ impl Propagator {
         if self.kt.infinite_vertex == Some(v_fast) {
             return self.retire_face(tid);
         }
-        let mut cur = most_around(&self.kt, tid, fast_idx, cw);
-        let mut guard = 0;
-        loop {
-            guard += 1;
-            if guard > 1000 {
-                break;
+        let mut fan = Vec::new();
+        collect_fan(&self.kt, (tid, fast_idx), cw, &mut fan)?;
+        let &(anchor, i) = fan.last().expect("fan includes its starting corner");
+        let far = collect_fan(&self.kt, (anchor, i), ccw, &mut fan)?;
+        // A flip across ccw(i) keeps corner i in the anchor and replaces
+        // the neighbor's fast corner. The next spoke moves onto the anchor.
+        for &(next, _) in &fan[1..] {
+            if self.kt.triangles[anchor].neighbors[ccw(i)] != Some(next) {
+                return Err(crate::error::PropagationError::TopologyInvariant {
+                    detail: format!("opposing fan at {anchor:?}: expected neighbor {next:?}"),
+                }
+                .into());
             }
-            let Some(idx) = (0..3).find(|&i| self.kt.triangles[cur.0].vertices[i] == Some(v_fast))
-            else {
-                break;
-            };
-            cur.1 = idx;
-            let nidx = ccw(idx);
-            if self.kt.triangles[cur.0].wavefronts[nidx].is_some() {
-                break;
-            }
-            let Some(nid) = self.kt.triangles[cur.0].neighbors[nidx] else {
-                break;
-            };
-            raw_flip(&mut self.kt, cur.0, nidx, nid)?;
-            // C++ inf-opposing: do_raw_flip then modified(n) only.
-            mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back);
-            if let Some(i) = (0..3).find(|&i| self.kt.triangles[cur.0].vertices[i] == Some(v_fast))
-            {
-                cur = most_around(&self.kt, cur.0, i, cw);
-            }
+            self.flip_fast_spoke(anchor, i, next, v_fast)?;
         }
+        if self.kt.triangles[anchor].wavefronts[ccw(i)] != Some(far) {
+            return Err(crate::error::PropagationError::TopologyInvariant {
+                detail: format!("opposing fan at {anchor:?}: missing far constraint"),
+            }
+            .into());
+        }
+        self.collapse_opposing_fan(anchor, i, time)
+    }
 
-        self.collapse_opposing_fan(cur.0, cur.1, time)
+    fn flip_fast_spoke(
+        &mut self,
+        tid: TriangleId,
+        i: usize,
+        next: TriangleId,
+        fast: VertexId,
+    ) -> Result<(), SkeletonError> {
+        use crate::triangulation::kinetic::ccw;
+        raw_flip(&mut self.kt, tid, ccw(i), next)?;
+        if self.kt.triangles[tid].vertices[i] != Some(fast)
+            || self.kt.triangles[next].vertices.contains(&Some(fast))
+        {
+            return Err(crate::error::PropagationError::TopologyInvariant {
+                detail: format!("flip at {tid:?} and {next:?} did not remove a spoke of {fast:?}"),
+            }
+            .into());
+        }
+        // C++ inf-fast: do_raw_flip then modified(n) only.
+        mark_modified(&mut self.kt, Some(&mut self.queue), next, QueueEnd::Back);
+        Ok(())
     }
 
     fn collapse_opposing_fan(
@@ -1858,12 +1871,19 @@ impl Propagator {
         let nidx_in_most_cw = ccw(idx_fast);
         let mut flip_t = most_cw;
         let mut flip_v = idx_fast;
-        let mut guard = 0;
-        loop {
-            guard += 1;
-            if guard > 10_000 {
+        let mut fan = Vec::new();
+        let far = collect_fan(&self.kt, (most_cw, idx_fast), ccw, &mut fan)?;
+        let mut remaining = fan.len();
+        let mut visits = 0;
+        while remaining > 1 {
+            // Between flips the mesh and orientation tests are fixed. Returning
+            // to a corner repeats the same decision, even after backtracking.
+            visits += 1;
+            if visits > remaining {
                 return Err(crate::error::PropagationError::TopologyInvariant {
-                    detail: "weighted inf-fast: spoke flip loop".into(),
+                    detail: format!(
+                        "weighted fan at {most_cw:?}: no progress in {remaining} corners"
+                    ),
                 }
                 .into());
             }
@@ -1873,10 +1893,6 @@ impl Propagator {
                 }
                 .into());
             }
-            if self.kt.triangles[most_cw].wavefronts[nidx_in_most_cw].is_some() {
-                break;
-            }
-
             if self.kt.triangles[flip_t].vertices[flip_v] != Some(v_fast) {
                 flip_v = (0..3)
                     .find(|&i| self.kt.triangles[flip_t].vertices[i] == Some(v_fast))
@@ -1897,14 +1913,7 @@ impl Propagator {
                         "weighted inf-fast: go-back vertex",
                     )?;
                     if orientation_sign(pos_v2, pos_v0, pos_v1) >= 0 {
-                        let Some(n) = step_around(&self.kt, flip_t, flip_v, cw) else {
-                            return Err(crate::error::PropagationError::TopologyInvariant {
-                                detail: "weighted inf-fast: go-back step".into(),
-                            }
-                            .into());
-                        };
-                        flip_t = n.0;
-                        flip_v = n.1;
+                        (flip_t, flip_v) = step_around(&self.kt, (flip_t, flip_v), cw)?;
                         continue;
                     }
                 }
@@ -1930,24 +1939,24 @@ impl Propagator {
                 v_in_n.is_some_and(|i| self.kt.triangles[nid].wavefronts[ccw(i)].is_some())
             };
             if delay && !delay_hits_constraint {
-                let Some(n) = step_around(&self.kt, flip_t, flip_v, ccw) else {
-                    return Err(crate::error::PropagationError::TopologyInvariant {
-                        detail: "weighted inf-fast: delay step".into(),
-                    }
-                    .into());
-                };
-                flip_t = n.0;
-                flip_v = n.1;
+                (flip_t, flip_v) = step_around(&self.kt, (flip_t, flip_v), ccw)?;
             } else {
                 // Flip now: either orientation allows it, or delaying would
                 // land on the far constraint (f64 vs C++ exact positions).
-                raw_flip(&mut self.kt, flip_t, nidx, nid)?;
-                mark_modified(&mut self.kt, Some(&mut self.queue), nid, QueueEnd::Back);
+                self.flip_fast_spoke(flip_t, flip_v, nid, v_fast)?;
+                remaining -= 1;
+                visits = 0;
                 // Constraint may now sit on flip_t rather than most_cw; restart
                 // at most_cw so the exit check sees the migrated edge.
                 flip_t = most_cw;
                 flip_v = idx_fast;
             }
+        }
+        if self.kt.triangles[most_cw].wavefronts[nidx_in_most_cw] != Some(far) {
+            return Err(crate::error::PropagationError::TopologyInvariant {
+                detail: format!("weighted fan at {most_cw:?}: missing far constraint"),
+            }
+            .into());
         }
         Ok(())
     }
@@ -2143,6 +2152,191 @@ fn move_constraints_to_neighbor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::PropagationError;
+    use crate::triangulation::kinetic::{ccw, cw};
+
+    // Subdividing just the opposite side forces every triangle to share the apex.
+    fn fan_polygon(n: u32) -> Polygon {
+        let apex = Point2::new(0., 0.);
+        let mut shell = vec![apex];
+        shell.extend((0..=n).map(|i| Point2::new(1., f64::from(i) / f64::from(n) - 1.)));
+        Polygon::new(shell, vec![]).expect("subdivided triangle")
+    }
+
+    fn fan(n: u32) -> (Propagator, VertexId) {
+        let polygon = fan_polygon(n);
+        let apex = polygon.vertices()[0];
+        let prop = Propagator::from_polygon(&polygon).expect("initialize fan");
+        let v = prop
+            .kt
+            .vertices
+            .iter()
+            .find_map(|(id, v)| {
+                (v.pos_zero == apex && v.source_input_vertex.is_none()).then_some(id)
+            })
+            .expect("kinetic apex");
+        assert_eq!(prop.kt.triangles.len(), crate::index(n));
+        for t in prop.kt.triangles.values() {
+            assert!(
+                t.vertices.contains(&Some(v)),
+                "unassigned corner in {}",
+                t.tidx
+            );
+        }
+        (prop, v)
+    }
+
+    #[test]
+    fn degree_one_fan_assigns_both_bevel_vertices() {
+        let polygon = fan_polygon(10_002);
+        let input = Pslg::new(polygon.vertices().to_vec(), polygon.edges()[1..].to_vec())
+            .expect("open chain");
+        let prop = Propagator::from_pslg(
+            &input,
+            &Options {
+                components: ComponentMode::Index(0),
+            },
+        )
+        .expect("initialize bevels");
+        let mut apex = std::collections::HashSet::new();
+        for t in prop.kt.triangles.values() {
+            for &v in t.vertices.iter().flatten() {
+                if prop.kt.vertices[v].pos_zero == polygon.vertices()[0] {
+                    assert_eq!(
+                        prop.kt.vertices[v].source_input_vertex, None,
+                        "unassigned tip"
+                    );
+                    apex.insert(v);
+                }
+            }
+        }
+        assert_eq!(apex.len(), 2, "one vertex per side of the bevel");
+    }
+
+    #[test]
+    fn opposing_fan_removes_every_spoke() {
+        let (mut prop, v) = fan(1_002);
+        prop.kt.vertices[v].infinite_speed = InfiniteSpeedType::Opposing;
+        let t = prop.kt.triangles.values().next().expect("fan triangle");
+        prop.queue.seed(
+            t.tidx,
+            CollapseSpec::new(
+                t.component,
+                CollapseType::FaceHasInfinitelyFastVertexOpposing,
+                0.,
+            ),
+        );
+        prop.step().expect("opposing event");
+        assert_eq!(prop.kt.vertices[v].pos_stop, Some(Point2::new(1., 0.)));
+        assert_eq!(
+            prop.kt
+                .triangles
+                .values()
+                .filter(|t| t.live() && t.vertices.contains(&Some(v)))
+                .count(),
+            0,
+            "live triangles left at the stopped vertex"
+        );
+        prop.kt.check_invariants(0.).expect("reciprocal mesh");
+    }
+
+    fn fan_ends(prop: &Propagator, v: VertexId) -> [(TriangleId, usize); 2] {
+        prop.kt.vertices[v].incident_edges.map(|edge| {
+            let id = prop.kt.edges[edge.expect("boundary")]
+                .incident_triangle
+                .expect("end");
+            let i = prop.kt.triangles[id]
+                .vertices
+                .iter()
+                .position(|&x| x == Some(v))
+                .expect("apex");
+            (id, i)
+        })
+    }
+
+    #[test]
+    fn opposing_fan_requires_a_terminal_constraint() {
+        let (mut prop, v) = fan(3);
+        let [(end, i), (start, _)] = fan_ends(&prop, v);
+        prop.kt.vertices[v].infinite_speed = InfiniteSpeedType::Opposing;
+        prop.kt.triangles[end].wavefronts[ccw(i)] = None;
+        let spec = CollapseSpec::new(0, CollapseType::FaceHasInfinitelyFastVertexOpposing, 0.);
+        assert!(
+            matches!(
+                prop.handle_inf_opposing(start, spec),
+                Err(SkeletonError::Propagation(
+                    PropagationError::TopologyInvariant { .. }
+                ))
+            ),
+            "a missing constraint must not trigger collapse"
+        );
+        assert!(!prop.kt.vertices[v].is_stopped(), "premature stop");
+    }
+
+    #[test]
+    fn fan_rejects_cycles_and_broken_back_links() {
+        let (mut prop, v) = fan(3);
+        let [(start, i), (end, j)] = fan_ends(&prop, v);
+        prop.kt.set_neighbor(end, cw(j), Some(start), ccw(i));
+        let mut path = Vec::new();
+        assert!(
+            matches!(collect_fan(&prop.kt, (start, i), cw, &mut path),
+            Err(PropagationError::TopologyInvariant { detail }) if detail.contains("cycle")),
+            "closed fan"
+        );
+        prop.kt.triangles[start].neighbors[ccw(i)] = None;
+        assert!(
+            matches!(collect_fan(&prop.kt, (start, i), cw, &mut path),
+            Err(PropagationError::TopologyInvariant { detail }) if detail.contains("reciprocal")),
+            "missing back link"
+        );
+    }
+
+    #[test]
+    fn constraint_collapse_rewrites_the_entire_fan() {
+        let (mut prop, v) = fan(10_002);
+        let [_, (start, i)] = fan_ends(&prop, v);
+        let t = &prop.kt.triangles[start];
+        prop.queue.seed(
+            t.tidx,
+            CollapseSpec::with_edge(
+                t.component,
+                CollapseType::ConstraintCollapse,
+                0.,
+                event_side(cw(i)),
+            ),
+        );
+        prop.step().expect("collapse at the apex");
+        let successor = prop.kt.vertices[v].next_vertex[0].expect("successor");
+        for t in prop.kt.triangles.values().filter(|t| t.live()) {
+            assert!(
+                t.vertices.contains(&Some(successor)),
+                "missed triangle {}",
+                t.tidx
+            );
+        }
+    }
+
+    #[test]
+    fn weighted_fan_reaches_the_losing_edge() {
+        let (mut prop, v) = fan(10_002);
+        let [_, (start, i)] = fan_ends(&prop, v);
+        prop.kt.vertices[v].infinite_speed = InfiniteSpeedType::Weighted;
+        let t = &prop.kt.triangles[start];
+        prop.queue.seed(
+            t.tidx,
+            CollapseSpec::with_edge_secondary(
+                t.component,
+                CollapseType::FaceHasInfinitelyFastVertexWeighted,
+                0.,
+                event_side(cw(i)),
+                1.,
+            ),
+        );
+        prop.step().expect("weighted event");
+        assert_eq!(prop.kt.vertices[v].pos_stop, Some(Point2::new(1., 0.)));
+        prop.kt.check_invariants(0.).expect("reciprocal mesh");
+    }
 
     #[test]
     fn junction_eps_uses_extent_not_origin() {

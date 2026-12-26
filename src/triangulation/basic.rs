@@ -5,7 +5,7 @@
 //!
 //! Spade is confined here; no Spade handle crosses into the kinetic engine.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use spade::{ConstrainedDelaunayTriangulation, Point2 as SpadePoint, Triangulation as _};
 
@@ -146,7 +146,7 @@ pub fn build_basic_triangulation(pslg: &Pslg) -> Result<BasicTriangulation, Tria
     // adjacency matches CGAL; do not mutate finite `neighbors` (hull
     // attachment and interior selection need `None` on the boundary).
     let (aug_neighbors, aug_constraints, hull) =
-        augment_with_infinite_ring(pslg.vertices(), &triangles, &neighbors, &constraints);
+        augment_with_infinite_ring(&cdt, &triangles, &neighbors, &constraints);
 
     let first = input_edge_endpoints
         .first()
@@ -272,7 +272,7 @@ fn label_components(
 /// at the infinite vertex — mirrors CGAL's infinite faces for tagging only.
 /// Hull entries are `(ti, s, a=ccw, b=cw)`.
 fn augment_with_infinite_ring(
-    verts: &[Point2],
+    cdt: &Cdt2,
     triangles: &[[usize; 3]],
     neighbors: &[[Option<usize>; 3]],
     constraints: &[[Option<u32>; 3]],
@@ -282,9 +282,15 @@ fn augment_with_infinite_ring(
     Vec<(usize, usize, usize, usize)>,
 ) {
     let n = triangles.len();
-    // Dedup colinear CDT twins that share endpoints and both lack a neighbor.
-    let mut seen: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
-    let mut twin_links: Vec<(usize, usize, usize, usize)> = Vec::new();
+    // Keep finite-face order for queue and component tie breaks. Spade's
+    // outer face includes every subdivision of a straight hull side.
+    let mut boundary: HashSet<_> = cdt
+        .convex_hull()
+        .map(|edge| canonical(edge.from().data().input_index, edge.to().data().input_index))
+        .collect();
+    let mut hull = Vec::with_capacity(boundary.len());
+    let mut unmatched = HashMap::new();
+    let mut aug_neighbors = neighbors.to_vec();
     for ti in 0..n {
         for s in 0..3 {
             if neighbors[ti][s].is_some() {
@@ -292,44 +298,31 @@ fn augment_with_infinite_ring(
             }
             let a = triangles[ti][(s + 1) % 3];
             let b = triangles[ti][(s + 2) % 3];
-            let (ia, ib) = canonical(a, b);
-            let constrained = constraints[ti][s].is_some();
-            if let Some(idx) = seen.iter().position(|e| e.0 == ia && e.1 == ib) {
-                if !constrained && !seen[idx].4 {
-                    let (_, _, ot, os, _) = seen.swap_remove(idx);
-                    twin_links.push((ti, s, ot, os));
+            let key = canonical(a, b);
+            if boundary.remove(&key) {
+                hull.push((ti, s, a, b));
+            } else if constraints[ti][s].is_none() {
+                // Collinear twins can lack a reverse directed side.
+                if let Some((other, side)) = unmatched.remove(&key) {
+                    aug_neighbors[ti][s] = Some(other);
+                    aug_neighbors[other][side] = Some(ti);
+                } else {
+                    unmatched.insert(key, (ti, s));
                 }
-            } else {
-                seen.push((ia, ib, ti, s, constrained));
             }
         }
     }
 
-    let mut hull: Vec<(usize, usize, usize, usize)> = Vec::new();
-    for (_ia, _ib, ti, s, _constrained) in seen {
-        let a = triangles[ti][(s + 1) % 3];
-        let b = triangles[ti][(s + 2) % 3];
-        if !edge_on_point_set_hull(verts, verts[a], verts[b]) {
-            continue;
-        }
-        // Oriented as C++ unbounded: U = [∞, b, a] with a=ccw(s), b=cw(s).
-        hull.push((ti, s, a, b));
-    }
-
     let n_inf = hull.len();
     let n_aug = n + n_inf;
-    let mut aug_neighbors = neighbors.to_vec();
     let mut aug_constraints = constraints.to_vec();
     aug_neighbors.resize(n_aug, [None; 3]);
     aug_constraints.resize(n_aug, [None; 3]);
 
-    for (ti, s, ot, os) in twin_links {
-        aug_neighbors[ti][s] = Some(ot);
-        aug_neighbors[ot][os] = Some(ti);
-    }
-
-    for (k, &(ti, s, _a, _b)) in hull.iter().enumerate() {
+    let mut outgoing = HashMap::with_capacity(n_inf);
+    for (k, &(ti, s, a, _)) in hull.iter().enumerate() {
         let inf = n + k;
+        outgoing.insert(a, inf);
         aug_neighbors[ti][s] = Some(inf);
         aug_neighbors[inf][0] = Some(ti);
         aug_constraints[inf][0] = constraints[ti][s];
@@ -337,44 +330,13 @@ fn augment_with_infinite_ring(
 
     // Ring at ∞: side 2 of U (∞–b) meets side 1 of U' with vertices[2]=b.
     for (i, &(_, _, _a, b)) in hull.iter().enumerate() {
-        for (j, &(_, _, a2, _)) in hull.iter().enumerate() {
-            if i == j {
-                continue;
-            }
-            if a2 == b {
-                let ui = n + i;
-                let uj = n + j;
-                aug_neighbors[ui][2] = Some(uj);
-                aug_neighbors[uj][1] = Some(ui);
-                break;
-            }
+        if let Some(&next) = outgoing.get(&b) {
+            aug_neighbors[n + i][2] = Some(next);
+            aug_neighbors[next][1] = Some(n + i);
         }
     }
 
     (aug_neighbors, aug_constraints, hull)
-}
-
-fn edge_on_point_set_hull(pts: &[Point2], a: Point2, b: Point2) -> bool {
-    let mut sign = 0i8;
-    for p in pts {
-        let c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-        let s = if c > 1e-12 {
-            1
-        } else if c < -1e-12 {
-            -1
-        } else {
-            0
-        };
-        if s == 0 {
-            continue;
-        }
-        if sign == 0 {
-            sign = s;
-        } else if s != sign {
-            return false;
-        }
-    }
-    true
 }
 
 /// Odd/even interior selection for a polygon CDT: faces reachable from outer
@@ -549,6 +511,43 @@ mod tests {
         let ia = select_polygon_interior(&a).unwrap();
         let ib = select_polygon_interior(&b).unwrap();
         assert_eq!(ia.len(), ib.len());
+    }
+
+    #[test]
+    fn collinear_hull_keeps_each_boundary_edge_and_the_exterior_component() {
+        let mut ring = vec![
+            Point2::new(0., 0.),
+            Point2::new(1., 0.),
+            Point2::new(2., 0.),
+            Point2::new(2., 2.),
+            Point2::new(1., 1.),
+            Point2::new(0., 2.),
+        ];
+        for _ in 0..2 {
+            let polygon = Polygon::new(ring.clone(), vec![]).expect("concave polygon");
+            let mesh = build_basic_triangulation(polygon.as_pslg()).expect("triangulation");
+            let inside = select_polygon_interior(&mesh).expect("interior");
+            assert_eq!(inside.len(), 4, "four interior triangles");
+            assert_eq!(mesh.infinite_hull.len(), 5, "including both bottom edges");
+            let outside = mesh.infinite_hull[0].2;
+            for &(ti, side, component) in &mesh.infinite_hull {
+                assert_eq!(component, outside, "one connected exterior");
+                assert_eq!(mesh.neighbors[ti][side], None, "finite mesh stays open");
+                assert_eq!(
+                    mesh.constraints[ti][side].is_some(),
+                    inside.contains(&ti),
+                    "the unconstrained hull side opens into the notch"
+                );
+            }
+            for (ti, &component) in mesh.components.iter().enumerate() {
+                assert_eq!(
+                    component == Some(outside),
+                    !inside.contains(&ti),
+                    "triangle {ti} on the wrong side of the hull"
+                );
+            }
+            ring.reverse();
+        }
     }
 
     #[test]

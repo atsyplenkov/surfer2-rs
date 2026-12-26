@@ -1983,6 +1983,9 @@ impl Propagator {
             t.tidx
         };
         self.queue.needs_dropping(tidx);
+        // A shrinking mesh is making progress even when thousands of
+        // independent collapses have the same wavefront time.
+        self.simultaneous_streak = 0;
         if let Some(t) = self.kt.triangles.get_mut(tid) {
             t.set_dead();
         }

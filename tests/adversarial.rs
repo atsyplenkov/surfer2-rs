@@ -49,6 +49,16 @@ fn long_fans_at_100k() {
     check_fan_initialization(shell, row);
 }
 
+#[test]
+#[ignore = "large simultaneous wavefronts; run in release"]
+fn long_simultaneous_collapses_finish() {
+    for (shell, holes) in [(comb(10_000, 0.75, 0.), vec![]), holes(9_999, 0.5)] {
+        let polygon = Polygon::new(shell, holes).expect("valid generator output");
+        let sk = interior_straight_skeleton(&polygon).expect("all simultaneous events processed");
+        check_topology(&polygon, &sk);
+    }
+}
+
 // Offset both sides of a square spiral. A half turn supplies the other arm.
 fn spiral(turns: u32, width: f64) -> Ring {
     let arm = |d: f64| {
@@ -148,7 +158,6 @@ fn check(shell: Ring, holes: Vec<Ring>) -> (Polygon, Skeleton) {
     }
 
     let sk = interior_straight_skeleton(&polygon).expect("interior skeleton");
-    let mut graph = HashMap::<_, Vec<_>>::new();
     let mut corners = Vec::new();
     let mut lines = boundary;
     for s in sk.finite_segments() {
@@ -172,8 +181,6 @@ fn check(shell: Ring, holes: Vec<Ring>) -> (Polygon, Skeleton) {
             );
         }
         lines.push([p, q]);
-        graph.entry(s.start_node()).or_default().push(s.end_node());
-        graph.entry(s.end_node()).or_default().push(s.start_node());
         if s.start_time == 0. {
             corners.push(p);
         }
@@ -182,6 +189,22 @@ fn check(shell: Ring, holes: Vec<Ring>) -> (Polygon, Skeleton) {
     for p in vertices {
         assert!(corners.contains(p), "missing corner {p:?}");
     }
+    check_topology(&polygon, &sk);
+    (polygon, sk)
+}
+
+fn check_topology(polygon: &Polygon, sk: &Skeleton) {
+    let vertices = polygon.vertices();
+    let mut graph = HashMap::<_, Vec<_>>::new();
+    let mut corners = HashSet::new();
+    for s in sk.finite_segments() {
+        graph.entry(s.start_node()).or_default().push(s.end_node());
+        graph.entry(s.end_node()).or_default().push(s.start_node());
+        if s.start_time == 0. {
+            corners.insert(s.start_node());
+        }
+    }
+    assert_eq!(corners.len(), vertices.len(), "corner count");
     let mut stack = vec![*graph.keys().next().expect("nonempty")];
     let mut seen = HashSet::new();
     while let Some(node) = stack.pop() {
@@ -195,7 +218,6 @@ fn check(shell: Ring, holes: Vec<Ring>) -> (Polygon, Skeleton) {
         sk.node_count() + polygon.hole_count(),
         "cycle rank"
     );
-    (polygon, sk)
 }
 
 fn branch(sk: &Skeleton, corner: P, stop: P, time: f64) -> f64 {
